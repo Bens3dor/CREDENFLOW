@@ -1,25 +1,48 @@
-const STORAGE_KEY = "credenflow_demo_v1";
+const STORAGE_KEY = "credenflow_portal_v2";
+const ADMIN_PASSCODE = "admin2026";
+const MAX_PHOTO_SIZE_BYTES = 1024 * 1024;
+const REPLACEMENT_FEE_MXN = 150;
+const INVALID_GENERATION_MESSAGE =
+  "Número de control inválido. Ingresa un número de control de una generación válida, del 21 al 26 (ej. 21660988 o 26660988).";
+const {
+  CONTROL_NUMBER_PATTERN,
+  REQUEST_STATUSES,
+  REQUEST_TYPES,
+  SEMESTER_OPTIONS,
+  isValidControlGeneration,
+  getAllowedSemestersForControl,
+  isSemesterAllowedForControl,
+  getAllowedRequestTypes,
+  isRequestTypeAllowedForSemester,
+  resolvePaymentStatus,
+  escapeHtml,
+  getLocalDate,
+  getSafePhotoData,
+  isValidState
+} = window.CredenFlowCore;
 
-// 1. DATOS INICIALES FICTICIOS (Base de datos simulada)
 const DEFAULT_DATA = {
   students: [
     {
       control: "22660101",
       name: "Ana Sofía Mendoza Cruz",
       career: "Ing. en Sistemas Computacionales",
-      semester: "5.º Semestre"
+      semester: "5.º semestre",
+      email: "l22660101@matehuala.tecnm.mx"
     },
     {
       control: "22660145",
       name: "Carlos Eduardo Ramírez Torres",
       career: "Ing. Industrial",
-      semester: "3.º Semestre"
+      semester: "3.º semestre",
+      email: "l22660145@matehuala.tecnm.mx"
     },
     {
       control: "23660089",
       name: "Valeria Hernández López",
       career: "Ing. en Gestión Empresarial",
-      semester: "1.º Semestre"
+      semester: "1.er semestre",
+      email: "l23660089@matehuala.tecnm.mx"
     }
   ],
   requests: [
@@ -28,9 +51,10 @@ const DEFAULT_DATA = {
       studentControl: "22660101",
       type: "Reposición",
       status: "Lista para recoger",
-      paymentRef: "REF-884120 (Pago simulado confirmado)",
+      paymentStatus: "Pagado",
+      paymentRef: "REF-884120 (Pagado)",
       photoData: "",
-      notice: "Tu credencial ya fue impresa. Pasa a ventanilla de Servicios Escolares con tu folio.",
+      notice: "Tu credencial está lista. Descárgala en digital o acude con tu folio a Servicios Escolares.",
       createdAt: "2026-11-12",
       deliveredAt: null
     },
@@ -39,33 +63,82 @@ const DEFAULT_DATA = {
       studentControl: "22660145",
       type: "Reposición",
       status: "En revisión",
-      paymentRef: "REF-991045 (Pendiente de validación simulada)",
+      paymentStatus: "Pago pendiente",
+      paymentRef: "REF-991045 (Pago pendiente)",
       photoData: "",
-      notice: "Solicitud recibida. Servicios Escolares está validando tu fotografía y referencia.",
+      notice: "Tu solicitud se encuentra en revisión por parte del personal de Servicios Escolares.",
       createdAt: "2026-11-14",
       deliveredAt: null
     }
   ]
 };
 
-// Cargar datos desde localStorage o usar los de defecto
-function loadState() {
-  const saved = localStorage.getItem(STORAGE_KEY);
-  if (!saved) {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(DEFAULT_DATA));
-    return JSON.parse(JSON.stringify(DEFAULT_DATA));
-  }
-  return JSON.parse(saved);
+function normalizeState(state) {
+  state.requests.forEach((request) => {
+    request.paymentStatus = resolvePaymentStatus(request);
+  });
+  return state;
 }
 
-function saveState(state) {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+function showAppNotice(message, isError = false) {
+  const notice = document.getElementById("app-notice");
+  if (!notice) return;
+
+  notice.textContent = message;
+  notice.hidden = !message;
+  notice.classList.toggle("app-notice-error", isError);
+}
+
+function cloneDefaultData() {
+  return normalizeState(JSON.parse(JSON.stringify(DEFAULT_DATA)));
+}
+
+function loadState() {
+  try {
+    const saved = localStorage.getItem(STORAGE_KEY);
+    if (!saved) {
+      return cloneDefaultData();
+    }
+
+    const parsed = JSON.parse(saved);
+    if (isValidState(parsed)) return normalizeState(parsed);
+
+    console.error("CredenFlow: los datos guardados no tienen el formato esperado.");
+    showAppNotice("Los datos guardados no son válidos. Se mostrarán los datos de demostración.", true);
+  } catch (error) {
+    console.error("CredenFlow: no fue posible leer los datos guardados.", error);
+    showAppNotice("No fue posible leer el almacenamiento local. Los cambios podrían no conservarse.", true);
+  }
+
+  return cloneDefaultData();
+}
+
+function saveState(state, preserveNotice = false) {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    if (!preserveNotice) {
+      showAppNotice("");
+    }
+    return true;
+  } catch (error) {
+    console.error("CredenFlow: no fue posible guardar los cambios.", error);
+    showAppNotice(
+      "No se pudieron guardar los cambios en este navegador. Libera espacio o habilita el almacenamiento local.",
+      true
+    );
+    return false;
+  }
 }
 
 let appState = loadState();
-let selectedStudentControl = appState.students[0].control;
+let activeStudentControl = null;
+let pendingControlLookup = "";
+let isAdminAuthenticated = false;
+let adminSearchQuery = "";
+let adminStatusFilter = "ALL";
+const adminRejectReasonDrafts = {};
 
-// 2. NAVEGACIÓN ENTRE VISTAS
+// NAVEGACIÓN ENTRE VISTAS
 function showView(viewName) {
   document.querySelectorAll(".view").forEach((sec) => sec.classList.remove("active"));
   const target = document.getElementById(`view-${viewName}`);
@@ -81,82 +154,313 @@ document.querySelectorAll("[data-view]").forEach((btn) => {
 
 document.getElementById("go-home").addEventListener("click", () => showView("home"));
 
-document.getElementById("reset-demo").addEventListener("click", () => {
-  if (confirm("¿Deseas restaurar los datos ficticios iniciales de CredenFlow?")) {
-    appState = JSON.parse(JSON.stringify(DEFAULT_DATA));
-    saveState(appState);
-    selectedStudentControl = appState.students[0].control;
-    renderStudentSelect();
-    renderStudentPortal();
-    renderAdminPanel();
-    alert("Datos de demostración restaurados.");
+// MODAL DE CORREO INSTITUCIONAL
+const emailModal = document.getElementById("email-modal");
+const emailModalBody = document.getElementById("email-modal-body");
+let previousFocusElement = null;
+
+function closeEmailPreview() {
+  emailModal.classList.remove("open");
+  emailModal.setAttribute("aria-hidden", "true");
+  if (previousFocusElement instanceof HTMLElement && previousFocusElement.isConnected) {
+    previousFocusElement.focus();
+  }
+}
+
+document.getElementById("close-email-modal").addEventListener("click", closeEmailPreview);
+
+emailModal.addEventListener("click", (e) => {
+  if (e.target === emailModal) {
+    closeEmailPreview();
   }
 });
 
-// Etiqueta de color según estado
+emailModal.addEventListener("keydown", (event) => {
+  if (event.key !== "Tab") return;
+
+  const focusableElements = Array.from(
+    emailModal.querySelectorAll("button:not([disabled]), a[href], input:not([disabled]), select:not([disabled])")
+  ).filter((element) => element.offsetParent !== null);
+  if (focusableElements.length === 0) return;
+
+  const firstElement = focusableElements[0];
+  const lastElement = focusableElements[focusableElements.length - 1];
+  if (event.shiftKey && document.activeElement === firstElement) {
+    event.preventDefault();
+    lastElement.focus();
+  } else if (!event.shiftKey && document.activeElement === lastElement) {
+    event.preventDefault();
+    firstElement.focus();
+  }
+});
+
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && emailModal.classList.contains("open")) {
+    closeEmailPreview();
+  }
+});
+
+function openEmailPreview(student, request, cardImageUrl) {
+  const attachmentHtml = cardImageUrl
+    ? `<div style="margin-top:12px;">
+         <div style="font-size:0.82rem; font-weight:600; margin-bottom:6px;">Adjunto: Credencial_${escapeHtml(student.control)}.png</div>
+         <img src="${escapeHtml(cardImageUrl)}" alt="Credencial adjunta" style="width:100%; max-width:340px; border-radius:8px; border:1px solid var(--border);" />
+       </div>`
+    : `<p class="muted" style="font-size:0.85rem; margin-top:8px;">La imagen digital de tu credencial estará adjunta cuando el trámite pase a <strong>Lista para recoger</strong> o <strong>Entregada</strong>.</p>`;
+
+  emailModalBody.innerHTML = `
+    <div class="email-meta">
+      <div><strong>Para:</strong> ${escapeHtml(student.email)}</div>
+      <div><strong>Asunto:</strong> CredenFlow · Actualización de credencial (${escapeHtml(request.folio)})</div>
+      <div><strong>Estado actual:</strong> ${escapeHtml(request.status)}</div>
+    </div>
+    <p>Hola <strong>${escapeHtml(student.name)}</strong>,</p>
+    <p>${escapeHtml(request.notice)}</p>
+    <p style="margin-bottom:0;"><strong>Folio:</strong> ${escapeHtml(request.folio)} · <strong>Trámite:</strong> ${escapeHtml(request.type)}</p>
+    ${attachmentHtml}
+  `;
+
+  previousFocusElement = document.activeElement;
+  emailModal.classList.add("open");
+  emailModal.setAttribute("aria-hidden", "false");
+  document.getElementById("close-email-modal").focus();
+}
+
+// GENERAR IMAGEN PNG DE LA CREDENCIAL EN CANVAS
+function generateCredentialPng(student, request, callback) {
+  const canvas = document.getElementById("id-card-canvas");
+  const ctx = canvas.getContext("2d");
+
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  // Fondo institucional
+  const grad = ctx.createLinearGradient(0, 0, canvas.width, canvas.height);
+  grad.addColorStop(0, "#1e3a8a");
+  grad.addColorStop(1, "#0f172a");
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  // Banda superior turquesa
+  ctx.fillStyle = "#0d9488";
+  ctx.fillRect(0, 0, canvas.width, 14);
+
+  // Encabezado
+  ctx.fillStyle = "#ffffff";
+  ctx.font = "bold 18px 'Segoe UI', sans-serif";
+  ctx.fillText("TECNOLÓGICO NACIONAL DE MÉXICO", 28, 52);
+
+  ctx.fillStyle = "#cbd5e1";
+  ctx.font = "14px 'Segoe UI', sans-serif";
+  ctx.fillText("CAMPUS MATEHUALA · CREDENCIAL ESTUDIANTIL", 28, 76);
+
+  // Recuadro de foto
+  const drawRestOfCard = (photoImg) => {
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(28, 102, 145, 180);
+
+    if (photoImg) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(32, 106, 137, 172);
+      ctx.clip();
+      ctx.drawImage(photoImg, 32, 106, 137, 172);
+      ctx.restore();
+    } else {
+      ctx.fillStyle = "#1e3a8a";
+      ctx.font = "bold 16px 'Segoe UI', sans-serif";
+      ctx.fillText("FOTOGRAFÍA", 50, 188);
+      ctx.font = "12px 'Segoe UI', sans-serif";
+      ctx.fillText("ESTUDIANTIL", 56, 208);
+    }
+
+    // Datos del alumno
+    ctx.fillStyle = "#ffffff";
+    ctx.font = "bold 24px 'Segoe UI', sans-serif";
+    ctx.fillText(student.name, 198, 132, 300);
+
+    ctx.fillStyle = "#5eead4";
+    ctx.font = "bold 16px 'Segoe UI', sans-serif";
+    ctx.fillText(`No. de Control: ${student.control}`, 198, 166);
+
+    ctx.fillStyle = "#e2e8f0";
+    ctx.font = "16px 'Segoe UI', sans-serif";
+    ctx.fillText(`Carrera: ${student.career}`, 198, 198, 300);
+    ctx.fillText(`Nivel: ${student.semester}`, 198, 228);
+    ctx.fillText(`Folio: ${request.folio} · Estatus: ${request.status}`, 198, 258);
+
+    // Código de validación visual a la derecha
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(510, 295, 140, 96);
+    ctx.fillStyle = "#0f172a";
+    for (let r = 0; r < 5; r++) {
+      for (let c = 0; c < 7; c++) {
+        if ((r + c) % 2 === 0 || (r * c) % 3 === 0) {
+          ctx.fillRect(524 + c * 16, 305 + r * 12, 11, 8);
+        }
+      }
+    }
+    ctx.font = "bold 11px 'Segoe UI', sans-serif";
+    ctx.fillText(`DEMO-${request.folio}`, 518, 382);
+
+    // Pie institucional
+    ctx.fillStyle = "#94a3b8";
+    ctx.font = "12px 'Segoe UI', sans-serif";
+    ctx.fillText(`Correo registrado: ${student.email}`, 28, 380, 620);
+
+    callback(canvas.toDataURL("image/png"));
+  };
+
+  const photoData = getSafePhotoData(request.photoData);
+  if (photoData) {
+    const img = new Image();
+    img.onload = () => drawRestOfCard(img);
+    img.onerror = () => drawRestOfCard(null);
+    img.src = photoData;
+  } else {
+    drawRestOfCard(null);
+  }
+}
+
 function getStatusBadge(status) {
   if (status === "Lista para recoger" || status === "Entregada") {
-    return `<span class="badge badge-success">${status}</span>`;
+    return `<span class="badge badge-success">${escapeHtml(status)}</span>`;
   }
   if (status === "Rechazada") {
-    return `<span class="badge badge-danger">${status}</span>`;
+    return `<span class="badge badge-danger">${escapeHtml(status)}</span>`;
   }
-  return `<span class="badge badge-warn">${status}</span>`;
+  return `<span class="badge badge-warn">${escapeHtml(status)}</span>`;
 }
 
-// 3. PORTAL DEL ALUMNO
-function renderStudentSelect() {
-  const select = document.getElementById("student-select");
-  select.innerHTML = appState.students
-    .map(
-      (s) =>
-        `<option value="${s.control}" ${s.control === selectedStudentControl ? "selected" : ""}>
-          ${s.control} - ${s.name}
-        </option>`
-    )
-    .join("");
+function getPaymentStatusBadge(paymentStatus) {
+  const normalized = paymentStatus === "Pagado" ? "Pagado" : "Pago pendiente";
+  if (normalized === "Pagado") {
+    return `<span class="badge badge-success">Pagado</span>`;
+  }
+  return `<span class="badge badge-warn">Pago pendiente</span>`;
 }
 
-document.getElementById("student-select").addEventListener("change", (e) => {
-  selectedStudentControl = e.target.value;
-  renderStudentPortal();
-});
-
+// PORTAL ESTUDIANTIL (ACCESO POR NÚMERO DE CONTROL + REGISTRO)
 function renderStudentPortal() {
   const container = document.getElementById("student-content");
-  const student = appState.students.find((s) => s.control === selectedStudentControl);
+
+  if (!activeStudentControl) {
+    container.innerHTML = `
+      <div class="card" style="max-width:560px; margin:0 auto;">
+        <span class="pill">Acceso Estudiantil</span>
+        <h2 style="margin:10px 0 6px;">Ingresa con tu Número de Control</h2>
+        <p class="muted" style="margin-bottom:18px;">
+          Escribe tu número de control para consultar tu expediente o registrarte si es tu primera vez en el portal.
+        </p>
+        <form id="lookup-student-form" style="display:flex; gap:10px; flex-wrap:wrap;">
+          <input
+            type="text"
+            id="lookup-control-input"
+            aria-label="Número de control"
+            value="${escapeHtml(pendingControlLookup)}"
+            inputmode="numeric"
+            maxlength="8"
+            pattern="[0-9]{8}"
+            placeholder="Ej. 22660101 o tu número de control"
+            required
+            style="flex:1; min-width:200px;"
+          />
+          <button type="submit" class="btn btn-primary">Continuar</button>
+        </form>
+        <p class="muted" style="margin-top:14px; font-size:0.82rem;">
+          Cuentas de ejemplo registradas: <strong>22660101</strong>, <strong>22660145</strong>, <strong>23660089</strong> (o ingresa un número nuevo para registrarte).
+        </p>
+      </div>
+    `;
+
+    document.getElementById("lookup-student-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const ctrl = document.getElementById("lookup-control-input").value.trim();
+      if (!CONTROL_NUMBER_PATTERN.test(ctrl)) {
+        showAppNotice("El número de control debe contener exactamente 8 dígitos.", true);
+        return;
+      }
+      if (!isValidControlGeneration(ctrl)) {
+        showAppNotice(INVALID_GENERATION_MESSAGE, true);
+        return;
+      }
+      showAppNotice("");
+      pendingControlLookup = ctrl;
+
+      const existing = appState.students.find((s) => s.control.toLowerCase() === ctrl.toLowerCase());
+      if (existing) {
+        activeStudentControl = existing.control;
+        renderStudentPortal();
+      } else {
+        renderStudentRegistrationForm(ctrl);
+      }
+    });
+    return;
+  }
+
+  const student = appState.students.find((s) => s.control === activeStudentControl);
+  if (!student) {
+    activeStudentControl = null;
+    renderStudentPortal();
+    return;
+  }
+
   const myRequests = appState.requests.filter((r) => r.studentControl === student.control);
   const latestReq = myRequests[myRequests.length - 1];
+  const hasPendingRequest = myRequests.some((request) =>
+    ["En revisión", "En impresión", "Lista para recoger"].includes(request.status)
+  );
 
-  // Vista previa de credencial si está lista o entregada
   const canSeeCard =
     latestReq && (latestReq.status === "Lista para recoger" || latestReq.status === "Entregada");
 
-  const cardPreviewHtml = canSeeCard
-    ? `
-      <div class="card" style="border-left: 5px solid var(--accent);">
+  let credentialSectionHtml = "";
+  if (canSeeCard) {
+    const photoData = getSafePhotoData(latestReq.photoData);
+    const photoMarkup = photoData
+      ? `<img src="${escapeHtml(photoData)}" alt="Fotografía de ${escapeHtml(student.name)}" class="credential-photo" />`
+      : `<div class="credential-photo-placeholder" role="img" aria-label="Sin fotografía">CF</div>`;
+
+    credentialSectionHtml = `
+      <div class="card card-credential">
         <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
-          <h3 style="margin:0;">Vista previa de Credencial Estudiantil (Ejemplo)</h3>
-          <span class="pill">Folio: ${latestReq.folio}</span>
+          <h3 style="margin:0;">Credencial Estudiantil Digital (Vista Previa y Descarga)</h3>
+          <span class="pill">Folio: ${escapeHtml(latestReq.folio)}</span>
         </div>
-        <div style="margin-top:14px; padding:18px; border-radius:12px; background:linear-gradient(135deg,#1e3a8a,#0f172a); color:#fff; display:flex; gap:16px; align-items:center; flex-wrap:wrap;">
-          <img
-            src="${latestReq.photoData || "https://via.placeholder.com/90x110/e2e8f0/1e3a8a?text=FOTO"}"
-            alt="Foto alumno"
-            style="width:86px; height:105px; object-fit:cover; border-radius:8px; border:2px solid #fff;"
-          />
+
+        <div class="credential-banner">
+          ${photoMarkup}
           <div>
-            <div style="font-size:0.75rem; opacity:0.85;">TECNOLÓGICO NACIONAL DE MÉXICO · CAMPUS MATEHUALA</div>
-            <div style="font-size:1.15rem; font-weight:700; margin:4px 0;">${student.name}</div>
-            <div style="font-size:0.9rem;">No. Control: <strong>${student.control}</strong></div>
-            <div style="font-size:0.85rem; opacity:0.9;">${student.career} · ${student.semester}</div>
-            <div style="margin-top:8px; font-size:0.78rem; background:rgba(255,255,255,0.15); display:inline-block; padding:3px 8px; border-radius:6px;">
-              Código de entrega simulado: QR-${latestReq.folio}
+            <div style="font-size:0.75rem; opacity:0.85; letter-spacing:0.4px;">
+              TECNOLÓGICO NACIONAL DE MÉXICO · CAMPUS MATEHUALA
             </div>
+            <div style="font-size:1.2rem; font-weight:700; margin:4px 0;">${escapeHtml(student.name)}</div>
+            <div style="font-size:0.92rem;">No. de Control: <strong>${escapeHtml(student.control)}</strong></div>
+            <div style="font-size:0.86rem; opacity:0.9;">${escapeHtml(student.career)} · ${escapeHtml(student.semester)}</div>
+            <div style="font-size:0.8rem; opacity:0.85; margin-top:4px;">Correo: ${escapeHtml(student.email)}</div>
+          </div>
+          <div class="credential-qr-box">
+            <div class="credential-qr-grid"></div>
+            <div style="font-size:0.75rem; font-weight:700;">Código demo · ${escapeHtml(latestReq.folio)}</div>
           </div>
         </div>
+
+        <div class="action-row">
+          <button type="button" class="btn btn-accent" id="btn-download-card">
+            Descargar credencial (.PNG)
+          </button>
+          <button type="button" class="btn btn-outline" id="btn-preview-email">
+            Vista previa de notificación
+          </button>
+        </div>
       </div>
-    `
+    `;
+  }
+
+  const latestPaymentStatus = latestReq ? resolvePaymentStatus(latestReq) : null;
+  const paymentLineHtml = latestReq
+    ? latestReq.type === "Reposición"
+      ? `<p style="margin:12px 0 6px;"><strong>Estado de pago:</strong> ${getPaymentStatusBadge(latestPaymentStatus)} · <span class="muted">${escapeHtml(latestReq.paymentRef)}</span></p>`
+      : `<p style="margin:12px 0 6px;"><strong>Referencia:</strong> ${escapeHtml(latestReq.paymentRef)}</p>`
     : "";
 
   const statusHtml = latestReq
@@ -164,178 +468,591 @@ function renderStudentPortal() {
       <div class="card">
         <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
           <div>
-            <span class="muted">Solicitud activa (${latestReq.type})</span>
-            <h3 style="margin:2px 0;">Folio ${latestReq.folio}</h3>
+            <span class="muted">Solicitud (${escapeHtml(latestReq.type)})</span>
+            <h3 style="margin:2px 0;">Folio ${escapeHtml(latestReq.folio)}</h3>
           </div>
           ${getStatusBadge(latestReq.status)}
         </div>
-        <p style="margin:12px 0 6px;"><strong>Referencia de pago:</strong> ${latestReq.paymentRef}</p>
-        <p style="margin:0 0 12px;"><strong>Fecha de solicitud:</strong> ${latestReq.createdAt}</p>
-        <div style="background:var(--surface-alt); padding:12px 14px; border-radius:8px;">
-          <strong>Aviso del trámite:</strong> ${latestReq.notice}
+        ${paymentLineHtml}
+        <p style="margin:0 0 12px;"><strong>Fecha de registro:</strong> ${escapeHtml(latestReq.createdAt)}</p>
+        <div class="notice-box">
+          <strong>Aviso de Servicios Escolares:</strong> ${escapeHtml(latestReq.notice)}
+        </div>
+        <div class="action-row">
+          <button type="button" class="btn btn-outline" id="btn-open-notice-email">
+            Vista previa del aviso institucional
+          </button>
         </div>
       </div>
     `
     : `
       <div class="card">
-        <h3>Sin solicitudes registradas</h3>
-        <p class="muted">Este alumno de prueba aún no tiene una solicitud. Puedes crear una abajo.</p>
+        <h3>Sin solicitudes activas</h3>
+        <p class="muted">Aún no has iniciado un trámite de credencial. Llena el formulario de abajo para solicitarla.</p>
       </div>
     `;
 
-  container.innerHTML = `
-    <div class="grid-2">
+  const isReplacementRequest = latestReq && latestReq.type === "Reposición";
+  const paymentModuleHtml = isReplacementRequest
+    ? `
       <div class="card">
-        <h3 style="margin-top:0;">Datos del Alumno (Simulados)</h3>
-        <p><strong>Nombre:</strong> ${student.name}</p>
-        <p><strong>No. de Control:</strong> ${student.control}</p>
-        <p><strong>Carrera:</strong> ${student.career}</p>
-        <p style="margin-bottom:0;"><strong>Semestre:</strong> ${student.semester}</p>
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+          <div>
+            <span class="pill">Trámite por extravío o daño · Folio ${escapeHtml(latestReq.folio)}</span>
+            <h3 style="margin:8px 0 2px;">Pago de credencial $${REPLACEMENT_FEE_MXN}</h3>
+          </div>
+          ${getPaymentStatusBadge(latestPaymentStatus)}
+        </div>
+        <p class="muted" style="margin-top:8px;">
+          La reposición de credencial por extravío tiene un costo de <strong>$${REPLACEMENT_FEE_MXN}.00 MXN</strong> (el trámite de primera vez es gratuito).
+        </p>
+        <p style="margin:10px 0 0; font-size:0.9rem;">
+          <strong>Referencia asociada:</strong> ${escapeHtml(latestReq.paymentRef)}
+        </p>
+        ${
+          latestPaymentStatus === "Pago pendiente"
+            ? `<div class="action-row">
+                 <button type="button" class="btn btn-primary" id="btn-simulate-payment" data-folio="${escapeHtml(latestReq.folio)}">
+                   Realizar pago
+                 </button>
+               </div>`
+            : `<div class="notice-box" style="margin-top:12px;">
+                 El pago simulado de <strong>$${REPLACEMENT_FEE_MXN}.00 MXN</strong> quedó registrado como <strong>Pagado</strong> para el folio <strong>${escapeHtml(latestReq.folio)}</strong>.
+               </div>`
+        }
       </div>
-      ${statusHtml}
-    </div>
+    `
+    : "";
 
-    ${cardPreviewHtml}
+  const allowedTypes = getAllowedRequestTypes(student.semester);
+  const requestTypeOptionsHtml = allowedTypes
+    .map((typeOption) => {
+      const label =
+        typeOption === "Reposición"
+          ? "Reposición por extravío o daño"
+          : escapeHtml(typeOption);
+      return `<option value="${escapeHtml(typeOption)}">${label}</option>`;
+    })
+    .join("");
 
+  const requestFormHelpText = allowedTypes.includes("Primera vez")
+    ? "Selecciona el tipo de trámite y adjunta una fotografía clara para tu credencial."
+    : "Tu semestre actual corresponde a semestres superiores, por lo que únicamente está disponible la solicitud por reposición.";
+
+  const requestFormHtml = hasPendingRequest
+    ? `<div class="card">
+        <h3 style="margin-top:0;">Solicitud en proceso</h3>
+        <p class="muted">Podrás iniciar otro trámite cuando Servicios Escolares entregue o rechace tu solicitud actual.</p>
+      </div>`
+    : `
     <div class="card">
-      <h3 style="margin-top:0;">Nueva Solicitud de Credencial</h3>
+      <h3 style="margin-top:0;">Solicitar Credencial</h3>
       <p class="muted" style="margin-bottom:16px;">
-        Completa el formulario para simular el envío de tu trámite desde el portal.
+        ${escapeHtml(requestFormHelpText)}
       </p>
       <form id="new-request-form" class="stack-lg" style="gap:14px;">
         <div class="grid-2">
           <div style="display:flex; flex-direction:column; gap:6px;">
             <label for="req-type"><strong>Tipo de trámite</strong></label>
             <select id="req-type" required>
-              <option value="Primera vez">Primera vez (Sin costo)</option>
-              <option value="Reposición">Reposición por extravío/daño (Pago simulado)</option>
+              ${requestTypeOptionsHtml}
             </select>
           </div>
           <div style="display:flex; flex-direction:column; gap:6px;">
-            <label for="req-photo"><strong>Fotografía de prueba (opcional)</strong></label>
-            <input type="file" id="req-photo" accept="image/*" />
+            <label for="req-photo"><strong>Fotografía de perfil</strong></label>
+            <input type="file" id="req-photo" accept="image/jpeg,image/png,image/webp" />
+            <span class="muted">JPG, PNG o WebP; máximo 1 MB.</span>
           </div>
         </div>
         <div>
-          <button type="submit" class="btn btn-primary">Enviar solicitud simulada</button>
+          <button type="submit" class="btn btn-primary">Enviar solicitud</button>
         </div>
       </form>
     </div>
   `;
 
-  document.getElementById("new-request-form").addEventListener("submit", handleNewRequest);
+  container.innerHTML = `
+    <div class="section-header">
+      <div>
+        <h2>Portal Estudiantil</h2>
+        <p class="muted">Sesión activa: <strong>${escapeHtml(student.name)}</strong> (${escapeHtml(student.control)})</p>
+      </div>
+      <button type="button" class="btn btn-outline" id="btn-switch-student">Cambiar número de control</button>
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <h3 style="margin-top:0;">Datos del Alumno</h3>
+        <p><strong>Nombre:</strong> ${escapeHtml(student.name)}</p>
+        <p><strong>No. de Control:</strong> ${escapeHtml(student.control)}</p>
+        <p><strong>Carrera:</strong> ${escapeHtml(student.career)}</p>
+        <p><strong>Semestre:</strong> ${escapeHtml(student.semester)}</p>
+        <p style="margin-bottom:0;"><strong>Correo institucional:</strong> ${escapeHtml(student.email)}</p>
+      </div>
+      ${statusHtml}
+    </div>
+
+    ${paymentModuleHtml}
+
+    ${credentialSectionHtml}
+
+    ${requestFormHtml}
+  `;
+
+  document.getElementById("btn-switch-student").addEventListener("click", () => {
+    activeStudentControl = null;
+    pendingControlLookup = "";
+    renderStudentPortal();
+  });
+
+  const payButton = document.getElementById("btn-simulate-payment");
+  if (payButton) {
+    payButton.addEventListener("click", () => {
+      const targetFolio = payButton.dataset.folio;
+      handleSimulatedPayment(student.control, targetFolio);
+    });
+  }
+
+  const newRequestForm = document.getElementById("new-request-form");
+  if (newRequestForm) newRequestForm.addEventListener("submit", handleNewRequest);
+
+  if (latestReq) {
+    document.getElementById("btn-open-notice-email").addEventListener("click", () => {
+      if (canSeeCard) {
+        generateCredentialPng(student, latestReq, (pngUrl) => {
+          openEmailPreview(student, latestReq, pngUrl);
+        });
+      } else {
+        openEmailPreview(student, latestReq, "");
+      }
+    });
+  }
+
+  if (canSeeCard) {
+    document.getElementById("btn-download-card").addEventListener("click", () => {
+      generateCredentialPng(student, latestReq, (pngUrl) => {
+        const link = document.createElement("a");
+        link.href = pngUrl;
+        link.download = `Credencial_${student.control}_${latestReq.folio}.png`;
+        link.click();
+      });
+    });
+
+    document.getElementById("btn-preview-email").addEventListener("click", () => {
+      generateCredentialPng(student, latestReq, (pngUrl) => {
+        openEmailPreview(student, latestReq, pngUrl);
+      });
+    });
+  }
+}
+
+function handleSimulatedPayment(studentControl, folio) {
+  const reqIndex = appState.requests.findIndex(
+    (item) => item.studentControl === studentControl && item.folio === folio
+  );
+  if (reqIndex === -1) {
+    showAppNotice("No se encontró la solicitud asociada para registrar el pago.", true);
+    return;
+  }
+
+  const targetReq = appState.requests[reqIndex];
+  if (targetReq.type !== "Reposición") {
+    showAppNotice("El trámite de primera vez es gratuito y no requiere pago.", true);
+    return;
+  }
+
+  if (resolvePaymentStatus(targetReq) === "Pagado") {
+    renderStudentPortal();
+    return;
+  }
+
+  const baseRefMatch = String(targetReq.paymentRef || "").match(/REF-\d+/);
+  const baseRef = baseRefMatch ? baseRefMatch[0] : `REF-${Math.floor(100000 + Math.random() * 900000)}`;
+
+  targetReq.paymentStatus = "Pagado";
+  targetReq.paymentRef = `${baseRef} (Pagado)`;
+
+  const saved = saveState(appState, true);
+  if (!saved) return;
+
+  renderStudentPortal();
+  showAppNotice(`Pago simulado de $${REPLACEMENT_FEE_MXN} registrado correctamente para el folio ${targetReq.folio}.`);
+}
+
+function renderStudentRegistrationForm(controlNumber) {
+  if (!isValidControlGeneration(controlNumber)) {
+    activeStudentControl = null;
+    pendingControlLookup = "";
+    renderStudentPortal();
+    showAppNotice(INVALID_GENERATION_MESSAGE, true);
+    return;
+  }
+
+  const allowedSemesters = getAllowedSemestersForControl(controlNumber);
+  const defaultSemester = allowedSemesters[allowedSemesters.length - 1];
+  const semesterOptionsHtml = allowedSemesters
+    .map((sem) => {
+      const selectedAttr = sem === defaultSemester ? " selected" : "";
+      return `<option value="${escapeHtml(sem)}"${selectedAttr}>${escapeHtml(sem)}</option>`;
+    })
+    .join("");
+
+  const container = document.getElementById("student-content");
+  container.innerHTML = `
+    <div class="card" style="max-width:640px; margin:0 auto;">
+      <span class="pill">Nuevo registro</span>
+      <h3 style="margin:10px 0 6px;">Completa tus datos para el Número de Control ${escapeHtml(controlNumber)}</h3>
+      <p class="muted" style="margin-bottom:18px;">
+        No encontramos este número de control registrado aún. Regístrate aquí para continuar con tu solicitud.
+      </p>
+      <form id="register-student-form" class="stack-lg" style="gap:14px;">
+        <div class="grid-2">
+          <div style="display:flex; flex-direction:column; gap:6px;">
+            <label for="reg-name"><strong>Nombre completo</strong></label>
+            <input type="text" id="reg-name" maxlength="100" required placeholder="Ej. Luis Fernando Pérez Ruiz" />
+          </div>
+          <div style="display:flex; flex-direction:column; gap:6px;">
+            <label for="reg-email"><strong>Correo institucional</strong></label>
+            <input
+              type="email"
+              id="reg-email"
+              required
+              maxlength="100"
+              value="l${escapeHtml(controlNumber.replace(/^l/i, ""))}@matehuala.tecnm.mx"
+            />
+          </div>
+        </div>
+        <div class="grid-2">
+          <div style="display:flex; flex-direction:column; gap:6px;">
+            <label for="reg-career"><strong>Carrera</strong></label>
+            <select id="reg-career" required>
+              <option value="Ing. en Sistemas Computacionales">Ing. en Sistemas Computacionales</option>
+              <option value="Ing. Industrial">Ing. Industrial</option>
+              <option value="Ing. en Gestión Empresarial">Ing. en Gestión Empresarial</option>
+              <option value="Ing. Electrónica">Ing. Electrónica</option>
+              <option value="Ing. Mecatrónica">Ing. Mecatrónica</option>
+            </select>
+          </div>
+          <div style="display:flex; flex-direction:column; gap:6px;">
+            <label for="reg-semester"><strong>Semestre</strong></label>
+            <select id="reg-semester" required>
+              ${semesterOptionsHtml}
+            </select>
+          </div>
+        </div>
+        <div class="action-row">
+          <button type="submit" class="btn btn-primary">Guardar registro y continuar</button>
+          <button type="button" class="btn btn-outline" id="cancel-reg-btn">Volver</button>
+        </div>
+      </form>
+    </div>
+  `;
+
+  document.getElementById("register-student-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    if (!isValidControlGeneration(controlNumber)) {
+      showAppNotice(INVALID_GENERATION_MESSAGE, true);
+      return;
+    }
+
+    const selectedSemester = document.getElementById("reg-semester").value;
+    if (!SEMESTER_OPTIONS.includes(selectedSemester) || !isSemesterAllowedForControl(controlNumber, selectedSemester)) {
+      showAppNotice(
+        "El semestre seleccionado no corresponde a la generación de tu número de control.",
+        true
+      );
+      return;
+    }
+
+    const newStudent = {
+      control: controlNumber,
+      name: document.getElementById("reg-name").value.trim().slice(0, 100),
+      email: document.getElementById("reg-email").value.trim(),
+      career: document.getElementById("reg-career").value,
+      semester: selectedSemester
+    };
+
+    if (!newStudent.name || appState.students.some((student) => student.control === controlNumber)) {
+      showAppNotice("Verifica el nombre y confirma que el número de control no esté registrado.", true);
+      return;
+    }
+
+    appState.students.push(newStudent);
+    saveState(appState);
+    activeStudentControl = newStudent.control;
+    renderStudentPortal();
+  });
+
+  document.getElementById("cancel-reg-btn").addEventListener("click", () => {
+    activeStudentControl = null;
+    renderStudentPortal();
+  });
 }
 
 function handleNewRequest(event) {
   event.preventDefault();
+  const studentControl = activeStudentControl;
+  const student = appState.students.find((item) => item.control === studentControl);
+  if (!student) {
+    showAppNotice("No se encontró el expediente estudiantil. Vuelve a ingresar tu número de control.", true);
+    activeStudentControl = null;
+    renderStudentPortal();
+    return;
+  }
+
+  const hasPendingRequest = appState.requests.some(
+    (request) =>
+      request.studentControl === studentControl &&
+      ["En revisión", "En impresión", "Lista para recoger"].includes(request.status)
+  );
+  if (hasPendingRequest) {
+    showAppNotice("Ya existe una solicitud en proceso para este expediente.", true);
+    renderStudentPortal();
+    return;
+  }
+
   const type = document.getElementById("req-type").value;
+  if (!REQUEST_TYPES.includes(type)) {
+    showAppNotice("Selecciona un tipo de trámite válido.", true);
+    return;
+  }
+
+  if (!isRequestTypeAllowedForSemester(type, student.semester)) {
+    showAppNotice(
+      "El trámite por primera vez está disponible únicamente para alumnos de 1.er semestre. Selecciona Reposición.",
+      true
+    );
+    renderStudentPortal();
+    return;
+  }
+
   const photoInput = document.getElementById("req-photo");
   const file = photoInput.files[0];
+  if (!file) {
+    showAppNotice("La fotografía del estudiante es un requisito obligatorio para continuar con el trámite.", true);
+    return;
+  }
 
-  const createRequestWithPhoto = (photoBase64) => {
-    const nextNumber = String(appState.requests.length + 1).padStart(3, "0");
-    const folio = `CF-2026-${nextNumber}`;
-    const paymentRef =
-      type === "Primera vez"
-        ? "No requiere pago (Nuevo ingreso)"
-        : `REF-${Math.floor(100000 + Math.random() * 900000)} (Pago simulado)`;
+  if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
+    showAppNotice("La fotografía debe estar en formato JPG, PNG o WebP.", true);
+    return;
+  }
+  if (file.size > MAX_PHOTO_SIZE_BYTES) {
+    showAppNotice("La fotografía no puede superar 1 MB.", true);
+    return;
+  }
 
-    appState.requests.push({
-      folio,
-      studentControl: selectedStudentControl,
-      type,
-      status: "En revisión",
-      paymentRef,
-      photoData: photoBase64,
-      notice: "Solicitud enviada correctamente. En espera de validación por Servicios Escolares.",
-      createdAt: new Date().toISOString().slice(0, 10),
-      deliveredAt: null
-    });
-
-    saveState(appState);
-    renderStudentPortal();
-    alert(`Solicitud ${folio} registrada con éxito.`);
+  const submitButton = document.querySelector("#new-request-form button[type='submit']");
+  const setSubmitting = (isSubmitting) => {
+    if (submitButton) {
+      submitButton.disabled = isSubmitting;
+      submitButton.textContent = isSubmitting ? "Procesando..." : "Enviar solicitud";
+    }
   };
 
-  if (file) {
-    const reader = new FileReader();
-    reader.onload = () => createRequestWithPhoto(reader.result);
-    reader.readAsDataURL(file);
-  } else {
-    createRequestWithPhoto("");
+  const createRequestWithPhoto = (photoBase64) => {
+    const yearPrefix = `CF-${new Date().getFullYear()}-`;
+    let sequence = appState.requests.filter((request) => request.folio.startsWith(yearPrefix)).length + 1;
+    let folio = `${yearPrefix}${String(sequence).padStart(3, "0")}`;
+    while (appState.requests.some((request) => request.folio === folio)) {
+      sequence += 1;
+      folio = `${yearPrefix}${String(sequence).padStart(3, "0")}`;
+    }
+
+    const isFirstTime = type === "Primera vez";
+    const paymentStatus = isFirstTime ? "Pagado" : "Pago pendiente";
+    const paymentRef = isFirstTime
+      ? "Trámite de primera vez (Sin cargo)"
+      : `REF-${Math.floor(100000 + Math.random() * 900000)} (Pago pendiente)`;
+
+    const newReq = {
+      folio,
+      studentControl,
+      type,
+      status: "En revisión",
+      paymentStatus,
+      paymentRef,
+      photoData: photoBase64,
+      notice: "Solicitud registrada. Servicios Escolares revisará tu fotografía y datos.",
+      createdAt: getLocalDate(),
+      deliveredAt: null
+    };
+
+    appState.requests.push(newReq);
+    saveState(appState);
+
+    setSubmitting(false);
+    if (activeStudentControl === studentControl) {
+      renderStudentPortal();
+      openEmailPreview(student, newReq, "");
+    } else {
+      showAppNotice("La solicitud se registró correctamente. Vuelve a ingresar al portal para consultar su avance.");
+    }
+  };
+
+  setSubmitting(true);
+  const reader = new FileReader();
+  reader.onload = () => {
+    if (typeof reader.result !== "string" || !getSafePhotoData(reader.result)) {
+      setSubmitting(false);
+      showAppNotice("No fue posible procesar la fotografía seleccionada.", true);
+      return;
+    }
+    createRequestWithPhoto(reader.result);
+  };
+  reader.onerror = () => {
+    console.error("CredenFlow: ocurrió un error al leer la fotografía.", reader.error);
+    setSubmitting(false);
+    showAppNotice("No fue posible leer la fotografía seleccionada. Intenta con otro archivo.", true);
+  };
+  reader.readAsDataURL(file);
+}
+
+// PANEL ADMINISTRATIVO (SERVICIOS ESCOLARES)
+function renderAdminPanel() {
+  const container = document.getElementById("admin-content");
+
+  if (!isAdminAuthenticated) {
+    container.innerHTML = `
+      <div class="card" style="max-width:480px; margin:0 auto;">
+        <span class="pill">Servicios Escolares</span>
+        <h2 style="margin:10px 0 6px;">Acceso Administrativo</h2>
+        <p class="muted" style="margin-bottom:16px;">
+          Panel local de demostración; no es un sistema de autenticación seguro.
+        </p>
+        <form id="admin-login-form" class="stack-lg" style="gap:12px;">
+          <input
+            type="password"
+            id="admin-pass-input"
+            aria-label="Clave administrativa de demostración"
+            placeholder="Clave administrativa de demostración"
+            required
+          />
+          <button type="submit" class="btn btn-primary">Ingresar al panel</button>
+        </form>
+      </div>
+    `;
+
+    document.getElementById("admin-login-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const pass = document.getElementById("admin-pass-input").value.trim();
+      if (pass === ADMIN_PASSCODE) {
+        showAppNotice("");
+        isAdminAuthenticated = true;
+        renderAdminPanel();
+      } else {
+        showAppNotice("Clave incorrecta. La clave de demostración está indicada en el README.", true);
+      }
+    });
+    return;
   }
-}
-
-// Placeholder temporal para el Panel Admin (lo construiremos en el Paso 4)
-function renderAdminPanel() {
-  const container = document.getElementById("admin-content");
-  container.innerHTML = `
-    <div class="card">
-      <h3>Panel Administrativo en construcción</h3>
-      <p class="muted">En el siguiente paso agregaremos las estadísticas, la lista de solicitudes y los botones de gestión.</p>
-    </div>
-  `;
-}
-
-// Inicialización al abrir la página
-// 4. PANEL ADMINISTRATIVO (Servicios Escolares)
-function renderAdminPanel() {
-  const container = document.getElementById("admin-content");
 
   const totalCount = appState.requests.length;
   const reviewCount = appState.requests.filter((r) => r.status === "En revisión").length;
   const readyCount = appState.requests.filter((r) => r.status === "Lista para recoger").length;
   const deliveredCount = appState.requests.filter((r) => r.status === "Entregada").length;
 
-  const rowsHtml = appState.requests
-    .map((req, index) => {
+  const filteredRequests = appState.requests
+    .map((req, originalIndex) => ({ req, originalIndex }))
+    .filter(({ req }) => {
       const student = appState.students.find((s) => s.control === req.studentControl) || {
-        name: "Alumno de prueba",
-        career: "Sin carrera"
+        name: "",
+        control: ""
+      };
+      const matchesStatus = adminStatusFilter === "ALL" || req.status === adminStatusFilter;
+      const q = adminSearchQuery.trim().toLowerCase();
+      const matchesQuery =
+        !q ||
+        req.folio.toLowerCase().includes(q) ||
+        student.name.toLowerCase().includes(q) ||
+        student.control.toLowerCase().includes(q);
+      return matchesStatus && matchesQuery;
+    });
+
+  const statusSelectOptions = (currentStatus) =>
+    REQUEST_STATUSES.map(
+      (st) => `<option value="${escapeHtml(st)}" ${currentStatus === st ? "selected" : ""}>${escapeHtml(st)}</option>`
+    ).join("");
+
+  const filterSelectOptions = REQUEST_STATUSES.map(
+    (st) => `<option value="${escapeHtml(st)}" ${adminStatusFilter === st ? "selected" : ""}>${escapeHtml(st)}</option>`
+  ).join("");
+
+  const rowsHtml = filteredRequests
+    .map(({ req, originalIndex }) => {
+      const student = appState.students.find((s) => s.control === req.studentControl) || {
+        name: "Alumno registrado",
+        career: "Sin carrera",
+        email: ""
       };
 
       const deliveredText = req.deliveredAt
-        ? `<div class="muted" style="font-size:0.78rem; margin-top:4px;">Entregada: ${req.deliveredAt}</div>`
+        ? `<div class="muted" style="font-size:0.78rem; margin-top:4px;">Entregada: ${escapeHtml(req.deliveredAt)}</div>`
         : "";
+
+      const photoData = getSafePhotoData(req.photoData);
+      const thumbHtml = photoData
+        ? `<img src="${escapeHtml(photoData)}" alt="Foto de ${escapeHtml(student.name)}" class="admin-photo-thumb" />`
+        : `<div class="admin-photo-thumb" style="display:grid; place-items:center; font-size:0.7rem; color:var(--muted);">Sin foto</div>`;
+
+      const paymentStatus = resolvePaymentStatus(req);
+      const isRejectedSelected = req.status === "Rechazada";
+      const existingRejectReason =
+        adminRejectReasonDrafts[originalIndex] !== undefined
+          ? adminRejectReasonDrafts[originalIndex]
+          : req.status === "Rechazada"
+          ? req.notice
+          : "";
 
       return `
         <tr style="border-bottom:1px solid var(--border);">
           <td style="padding:12px 8px;">
-            <strong>${req.folio}</strong><br />
-            <span class="muted" style="font-size:0.8rem;">${req.type} · ${req.createdAt}</span>
+            <strong>${escapeHtml(req.folio)}</strong><br />
+            <span class="muted" style="font-size:0.8rem;">${escapeHtml(req.type)} · ${escapeHtml(req.createdAt)}</span>
           </td>
           <td style="padding:12px 8px;">
-            <strong>${student.name}</strong><br />
-            <span class="muted" style="font-size:0.8rem;">${student.control} · ${student.career}</span>
+            <div style="display:flex; gap:10px; align-items:center;">
+              ${thumbHtml}
+              <div>
+                <strong>${escapeHtml(student.name)}</strong><br />
+                <span class="muted" style="font-size:0.8rem;">${escapeHtml(req.studentControl)} · ${escapeHtml(student.career)}</span>
+              </div>
+            </div>
           </td>
           <td style="padding:12px 8px; font-size:0.85rem;">
-            ${req.paymentRef}
+            ${getPaymentStatusBadge(paymentStatus)}
           </td>
           <td style="padding:12px 8px;">
             ${getStatusBadge(req.status)}
             ${deliveredText}
           </td>
           <td style="padding:12px 8px;">
-            <div style="display:flex; flex-direction:column; gap:6px; min-width:210px;">
-              <select class="admin-status-select" data-index="${index}">
-                <option value="En revisión" ${req.status === "En revisión" ? "selected" : ""}>En revisión</option>
-                <option value="Aprobada / En impresión" ${req.status === "Aprobada / En impresión" ? "selected" : ""}>Aprobada / En impresión</option>
-                <option value="Lista para recoger" ${req.status === "Lista para recoger" ? "selected" : ""}>Lista para recoger</option>
-                <option value="Entregada" ${req.status === "Entregada" ? "selected" : ""}>Entregada</option>
-                <option value="Rechazada" ${req.status === "Rechazada" ? "selected" : ""}>Rechazada</option>
+            <div style="display:flex; flex-direction:column; gap:6px; min-width:225px;">
+              <select class="admin-status-select" data-index="${originalIndex}" aria-label="Estado de la solicitud ${escapeHtml(req.folio)}">
+                ${statusSelectOptions(req.status)}
               </select>
               <input
                 type="text"
+                class="admin-reject-reason-input"
+                data-index="${originalIndex}"
+                value="${escapeHtml(existingRejectReason)}"
+                placeholder="Motivo del rechazo para el alumno..."
+                aria-label="Motivo del rechazo para la solicitud ${escapeHtml(req.folio)}"
+                style="${isRejectedSelected ? "" : "display:none;"}"
+              />
+              <input
+                type="text"
                 class="admin-notice-input"
-                data-index="${index}"
-                value="${req.notice}"
-                placeholder="Aviso para el alumno..."
+                data-index="${originalIndex}"
+                value="${escapeHtml(req.notice)}"
+                placeholder="Mensaje para el alumno..."
+                aria-label="Aviso para el alumno en solicitud ${escapeHtml(req.folio)}"
               />
               <div style="display:flex; gap:6px; flex-wrap:wrap;">
-                <button type="button" class="btn btn-primary btn-save-req" data-index="${index}" style="padding:6px 10px; font-size:0.8rem;">
-                  Guardar cambio
+                <button type="button" class="btn btn-primary btn-save-req" data-index="${originalIndex}" style="padding:6px 10px; font-size:0.8rem;">
+                  Guardar y notificar
                 </button>
-                <button type="button" class="btn btn-accent btn-deliver-req" data-index="${index}" style="padding:6px 10px; font-size:0.8rem;">
+                <button type="button" class="btn btn-accent btn-deliver-req" data-index="${originalIndex}" style="padding:6px 10px; font-size:0.8rem;">
                   Registrar entrega
                 </button>
               </div>
@@ -347,9 +1064,20 @@ function renderAdminPanel() {
     .join("");
 
   container.innerHTML = `
+    <div class="section-header">
+      <div>
+        <h2>Panel de Administración · Servicios Escolares</h2>
+        <p class="muted">Gestiona solicitudes, verifica fotografías, previsualiza avisos y registra entregas.</p>
+      </div>
+      <div class="action-row" style="margin-top:0;">
+        <button type="button" class="btn btn-outline" id="btn-reset-system">Restablecer datos iniciales</button>
+        <button type="button" class="btn btn-outline" id="btn-logout-admin">Cerrar sesión</button>
+      </div>
+    </div>
+
     <div class="grid-3" style="grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));">
       <div class="card">
-        <span class="muted">Total solicitudes</span>
+        <span class="muted">Total de solicitudes</span>
         <h3 style="margin:6px 0 0; font-size:1.6rem;">${totalCount}</h3>
       </div>
       <div class="card">
@@ -366,58 +1094,195 @@ function renderAdminPanel() {
       </div>
     </div>
 
-    <div class="card" style="overflow-x:auto;">
-      <h3 style="margin-top:0;">Solicitudes Registradas (Simulación)</h3>
-      <table style="width:100%; border-collapse:collapse; text-align:left;">
-        <thead>
-          <tr style="border-bottom:2px solid var(--border); color:var(--muted); font-size:0.85rem;">
-            <th style="padding:10px 8px;">Folio / Trámite</th>
-            <th style="padding:10px 8px;">Alumno</th>
-            <th style="padding:10px 8px;">Pago simulado</th>
-            <th style="padding:10px 8px;">Estado</th>
-            <th style="padding:10px 8px;">Gestión rápida</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${rowsHtml || `<tr><td colspan="5" style="padding:16px; text-align:center;">No hay solicitudes aún.</td></tr>`}
-        </tbody>
-      </table>
+    <div class="card">
+      <div class="toolbar-filters" style="margin-bottom:14px;">
+        <input
+          type="text"
+          id="admin-search-input"
+          aria-label="Buscar solicitudes"
+          value="${escapeHtml(adminSearchQuery)}"
+          placeholder="Buscar por folio, nombre o número de control..."
+          style="flex:1; min-width:220px;"
+        />
+        <select id="admin-status-filter" aria-label="Filtrar por estado">
+          <option value="ALL" ${adminStatusFilter === "ALL" ? "selected" : ""}>Todos los estados</option>
+          ${filterSelectOptions}
+        </select>
+      </div>
+
+      <div style="overflow-x:auto;">
+        <table style="width:100%; border-collapse:collapse; text-align:left;">
+          <thead>
+            <tr style="border-bottom:2px solid var(--border); color:var(--muted); font-size:0.85rem;">
+              <th style="padding:10px 8px;">Folio / Trámite</th>
+              <th style="padding:10px 8px;">Alumno y Foto</th>
+              <th style="padding:10px 8px;">Pago</th>
+              <th style="padding:10px 8px;">Estado</th>
+              <th style="padding:10px 8px;">Gestión</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${rowsHtml || `<tr><td colspan="5" style="padding:18px; text-align:center;">No hay solicitudes que coincidan con el filtro.</td></tr>`}
+          </tbody>
+        </table>
+      </div>
     </div>
   `;
 
-  // Guardar cambios de estado y aviso
+  document.getElementById("admin-search-input").addEventListener("input", (e) => {
+    adminSearchQuery = e.target.value;
+    renderAdminPanel();
+    const input = document.getElementById("admin-search-input");
+    input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
+  });
+
+  document.getElementById("admin-status-filter").addEventListener("change", (e) => {
+    adminStatusFilter = e.target.value;
+    renderAdminPanel();
+  });
+
+  document.getElementById("btn-logout-admin").addEventListener("click", () => {
+    isAdminAuthenticated = false;
+    renderAdminPanel();
+  });
+
+  document.getElementById("btn-reset-system").addEventListener("click", () => {
+    if (confirm("¿Restablecer los datos iniciales del sistema?")) {
+      appState = cloneDefaultData();
+      Object.keys(adminRejectReasonDrafts).forEach((k) => delete adminRejectReasonDrafts[k]);
+      saveState(appState);
+      renderAdminPanel();
+    }
+  });
+
+  container.querySelectorAll(".admin-status-select").forEach((selectEl) => {
+    selectEl.addEventListener("change", () => {
+      const idx = Number(selectEl.dataset.index);
+      const reasonInput = container.querySelector(`.admin-reject-reason-input[data-index="${idx}"]`);
+      const noticeInput = container.querySelector(`.admin-notice-input[data-index="${idx}"]`);
+      if (!reasonInput) return;
+
+      if (selectEl.value === "Rechazada") {
+        reasonInput.style.display = "";
+        if (!reasonInput.value.trim() && noticeInput && noticeInput.value.trim()) {
+          reasonInput.value = noticeInput.value.trim();
+        }
+        reasonInput.focus();
+      } else {
+        reasonInput.style.display = "none";
+      }
+    });
+  });
+
+  container.querySelectorAll(".admin-reject-reason-input").forEach((reasonEl) => {
+    reasonEl.addEventListener("input", () => {
+      const idx = Number(reasonEl.dataset.index);
+      adminRejectReasonDrafts[idx] = reasonEl.value;
+    });
+  });
+
   container.querySelectorAll(".btn-save-req").forEach((btn) => {
     btn.addEventListener("click", () => {
       const idx = Number(btn.dataset.index);
+      if (!Number.isInteger(idx) || !appState.requests[idx]) return;
       const statusSel = container.querySelector(`.admin-status-select[data-index="${idx}"]`);
       const noticeInp = container.querySelector(`.admin-notice-input[data-index="${idx}"]`);
+      const reasonInp = container.querySelector(`.admin-reject-reason-input[data-index="${idx}"]`);
 
-      appState.requests[idx].status = statusSel.value;
-      appState.requests[idx].notice = noticeInp.value.trim() || "Estado actualizado por Servicios Escolares.";
-      if (statusSel.value === "Entregada" && !appState.requests[idx].deliveredAt) {
-        appState.requests[idx].deliveredAt = new Date().toISOString().slice(0, 10);
+      if (!statusSel || !noticeInp || !REQUEST_STATUSES.includes(statusSel.value)) {
+        showAppNotice("No fue posible actualizar la solicitud. Verifica los datos e inténtalo de nuevo.", true);
+        return;
       }
 
-      saveState(appState);
+      const nextStatus = statusSel.value;
+      if (nextStatus !== "Rechazada" && !getSafePhotoData(appState.requests[idx].photoData)) {
+        showAppNotice(
+          "No es posible aprobar ni avanzar el trámite: la fotografía del estudiante es un requisito obligatorio.",
+          true
+        );
+        return;
+      }
+
+      const rawNotice = noticeInp.value.trim().slice(0, 500);
+      const rejectReason = reasonInp ? reasonInp.value.trim().slice(0, 500) : "";
+
+      let finalNotice = rawNotice || "Estado actualizado por el departamento de Servicios Escolares.";
+      if (nextStatus === "Rechazada") {
+        if (rejectReason) {
+          finalNotice = rejectReason.toLowerCase().startsWith("solicitud rechazada")
+            ? rejectReason
+            : `Solicitud rechazada: ${rejectReason}`;
+        } else if (!rawNotice || rawNotice.toLowerCase().includes("en revisión")) {
+          finalNotice = "Solicitud rechazada por el departamento de Servicios Escolares.";
+        }
+      }
+
+      appState.requests[idx].status = nextStatus;
+      appState.requests[idx].notice = finalNotice;
+
+      if (nextStatus === "Entregada" && !appState.requests[idx].deliveredAt) {
+        appState.requests[idx].deliveredAt = getLocalDate();
+      }
+
+      if (nextStatus !== "Rechazada") {
+        delete adminRejectReasonDrafts[idx];
+      }
+
+      const saved = saveState(appState, true);
+      if (!saved) return;
+
+      const updatedReq = appState.requests[idx];
+      const student = appState.students.find((s) => s.control === updatedReq.studentControl);
       renderAdminPanel();
-      alert("Solicitud actualizada y guardada.");
+      showAppNotice(
+        `Cambios guardados y notificación actualizada para el folio ${updatedReq.folio} (${updatedReq.status}).`
+      );
+
+      if (student) {
+        const includeCard =
+          updatedReq.status === "Lista para recoger" || updatedReq.status === "Entregada";
+        if (includeCard) {
+          generateCredentialPng(student, updatedReq, (pngUrl) => {
+            openEmailPreview(student, updatedReq, pngUrl);
+          });
+        } else {
+          openEmailPreview(student, updatedReq, "");
+        }
+      }
     });
   });
 
-  // Botón directo para marcar credencial lista y registrar entrega simulada
   container.querySelectorAll(".btn-deliver-req").forEach((btn) => {
     btn.addEventListener("click", () => {
       const idx = Number(btn.dataset.index);
+      if (!Number.isInteger(idx) || !appState.requests[idx]) return;
+      if (!getSafePhotoData(appState.requests[idx].photoData)) {
+        showAppNotice(
+          "No es posible entregar la credencial: la fotografía del estudiante es un requisito obligatorio.",
+          true
+        );
+        return;
+      }
+      delete adminRejectReasonDrafts[idx];
       appState.requests[idx].status = "Entregada";
-      appState.requests[idx].deliveredAt = new Date().toISOString().slice(0, 10);
-      appState.requests[idx].notice = "Entrega registrada en el sistema (simulación en ventanilla).";
+      appState.requests[idx].deliveredAt = getLocalDate();
+      appState.requests[idx].notice =
+        "Tu credencial ha sido entregada y el registro quedó asentado en Servicios Escolares.";
 
-      saveState(appState);
+      const saved = saveState(appState, true);
+      if (!saved) return;
+
+      const updatedReq = appState.requests[idx];
+      const student = appState.students.find((s) => s.control === updatedReq.studentControl);
       renderAdminPanel();
-      alert(`Entrega registrada para el folio ${appState.requests[idx].folio}.`);
+      showAppNotice(`Entrega registrada para el folio ${updatedReq.folio}.`);
+
+      if (student) {
+        generateCredentialPng(student, updatedReq, (pngUrl) => {
+          openEmailPreview(student, updatedReq, pngUrl);
+        });
+      }
     });
   });
 }
-
-// Inicialización al abrir la página
-renderStudentSelect();

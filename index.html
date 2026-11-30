@@ -3,96 +3,94 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>CredenFlow | Prototipo de Credenciales Estudiantiles</title>
+  <title>CredenFlow | Portal de Credencialización Estudiantil</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
   <header class="topbar">
     <div class="container topbar-inner">
-      <div class="brand" id="go-home" role="button" tabindex="0">
+      <button class="brand" id="go-home" type="button" aria-label="CredenFlow, ir al inicio">
         <span class="brand-badge">CF</span>
         <div>
           <strong class="brand-name">CredenFlow</strong>
-          <span class="brand-sub">TecNM Campus Matehuala · Demo</span>
+          <span class="brand-sub">Servicios Escolares · TecNM Campus Matehuala</span>
         </div>
-      </div>
+      </button>
 
       <nav class="nav-actions" aria-label="Navegación principal">
         <button class="btn btn-ghost" data-view="home">Inicio</button>
-        <button class="btn btn-ghost" data-view="student">Portal Alumno</button>
-        <button class="btn btn-primary" data-view="admin">Panel Admin</button>
-        <button class="btn btn-outline" id="reset-demo" title="Restaurar datos de prueba">
-          Reiniciar demo
-        </button>
+        <button class="btn btn-ghost" data-view="student">Portal Estudiantil</button>
+        <button class="btn btn-primary" data-view="admin">Servicios Escolares</button>
       </nav>
     </div>
   </header>
 
   <main class="container main-content">
+    <p id="app-notice" class="app-notice" role="status" aria-live="polite" hidden></p>
     <!-- VISTA 1: INICIO -->
     <section id="view-home" class="view active">
       <div class="hero card">
-        <span class="pill">Prototipo Académico · Datos Ficticios</span>
-        <h1>Digitalización de solicitud, seguimiento y entrega de credenciales</h1>
+        <span class="pill">Sistema de Gestión de Identificación Estudiantil</span>
+        <h1>Trámite digital de credencial estudiantil en un solo lugar</h1>
         <p class="lead">
-          Simulación del flujo de credencial estudiantil (primera vez y reposición) para reducir
-          vueltas innecesarias y dar seguimiento claro al trámite.
+          Solicita tu credencial de primera vez o reposición, adjunta tu fotografía, consulta el avance
+          de tu trámite en tiempo real y descarga tu credencial digital al estar lista.
         </p>
         <div class="hero-buttons">
-          <button class="btn btn-primary" data-view="student">Entrar como Alumno</button>
-          <button class="btn btn-outline" data-view="admin">Entrar como Servicios Escolares</button>
+          <button class="btn btn-primary" data-view="student">Acceder al Portal Estudiantil</button>
+          <button class="btn btn-outline" data-view="admin">Acceso Administrativo</button>
         </div>
       </div>
 
       <div class="grid-3">
         <article class="card">
-          <h3>1. Solicitud en línea</h3>
-          <p>El alumno elige primera vez o reposición, adjunta foto de prueba y obtiene folio y referencia simulada.</p>
+          <h3>1. Registro y Solicitud</h3>
+          <p>Ingresa con tu número de control, completa tu registro institucional y adjunta tu fotografía.</p>
         </article>
         <article class="card">
-          <h3>2. Seguimiento claro</h3>
-          <p>Consulta el estado de su trámite y recibe avisos internos sin ir a preguntar a ventanilla.</p>
+          <h3>2. Validación y Seguimiento</h3>
+          <p>Consulta el estatus de tu trámite, su referencia de demostración y una vista previa del aviso.</p>
         </article>
         <article class="card">
-          <h3>3. Entrega ágil</h3>
-          <p>El área administrativa gestiona estados, marca credencial lista y registra la entrega simulada.</p>
+          <h3>3. Emisión y Entrega</h3>
+          <p>Consulta el aviso simulado, descarga tu credencial digital y recoge en ventanilla.</p>
         </article>
       </div>
     </section>
 
-    <!-- VISTA 2: PORTAL DEL ALUMNO -->
+    <!-- VISTA 2: PORTAL ESTUDIANTIL -->
     <section id="view-student" class="view">
-      <div class="section-header">
-        <div>
-          <h2>Portal del Alumno</h2>
-          <p class="muted">Consulta tu solicitud, revisa avisos o genera una nueva solicitud de prueba.</p>
-        </div>
-        <div class="student-picker">
-          <label for="student-select">Alumno de prueba:</label>
-          <select id="student-select"></select>
-        </div>
-      </div>
-
       <div id="student-content" class="stack-lg">
-        <!-- Se llenará en el siguiente paso con JavaScript -->
+        <!-- Renderizado dinámicamente desde app.js -->
       </div>
     </section>
 
     <!-- VISTA 3: PANEL ADMINISTRATIVO -->
     <section id="view-admin" class="view">
-      <div class="section-header">
-        <div>
-          <h2>Panel Administrativo · Servicios Escolares</h2>
-          <p class="muted">Revisa solicitudes, actualiza estados, envía avisos y registra entregas simuladas.</p>
-        </div>
-      </div>
-
       <div id="admin-content" class="stack-lg">
-        <!-- Se llenará más adelante con JavaScript -->
+        <!-- Renderizado dinámicamente desde app.js -->
       </div>
     </section>
   </main>
 
+  <!-- MODAL DE NOTIFICACIÓN POR CORREO INSTITUCIONAL -->
+  <div id="email-modal" class="modal-backdrop" aria-hidden="true">
+    <section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="email-modal-title">
+      <div class="modal-header">
+        <div>
+          <span class="pill">Simulación de notificación institucional</span>
+          <h3 id="email-modal-title" style="margin:6px 0 0;">Vista previa de notificación</h3>
+        </div>
+        <button type="button" class="btn btn-outline" id="close-email-modal">Cerrar</button>
+      </div>
+      <div id="email-modal-body" class="email-preview"></div>
+    </section>
+  </div>
+
+  <!-- Canvas oculto para generar la imagen PNG descargable de la credencial -->
+  <canvas id="id-card-canvas" width="680" height="420" style="display:none;"></canvas>
+
+  <script src="core.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

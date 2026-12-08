@@ -369,6 +369,17 @@
     };
   }
 
+  // Corrección V2/V3: hash SHA-256 con la Web Crypto API (navegador y Node 20+).
+  // IMPORTANTE: en un sitio estático esto NO es seguridad real. Quien tenga el
+  // código puede saltarse la comparación o probar todas las combinaciones de un
+  // NIP de 4 dígitos. Solo evita que la clave aparezca en texto plano.
+  async function sha256Hex(text) {
+    const subtle = globalThis.crypto && globalThis.crypto.subtle;
+    if (!subtle) throw new Error("Web Crypto no disponible en este navegador.");
+    const digest = await subtle.digest("SHA-256", new TextEncoder().encode(String(text)));
+    return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  }
+
   function getSafePhotoData(photoData) {
     return typeof photoData === "string" && PHOTO_DATA_PATTERN.test(photoData) ? photoData : "";
   }
@@ -649,6 +660,7 @@
     PHOTO_OUTPUT_WIDTH,
     PHOTO_OUTPUT_HEIGHT,
     PHOTO_OUTPUT_QUALITY,
-    getCoverCrop
+    getCoverCrop,
+    sha256Hex
   });
 });

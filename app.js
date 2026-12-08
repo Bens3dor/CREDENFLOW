@@ -1,5 +1,8 @@
 const STORAGE_KEY = "credenflow_portal_v2";
-const ADMIN_PASSCODE = "admin2026";
+// V2: solo se guarda el hash SHA-256 de la clave de demostración, no la clave.
+// No es seguridad real (ver README): en un sitio estático todo el código es
+// visible y la validación ocurre en el navegador.
+const ADMIN_PASSCODE_SHA256 = "6051fc84a7a0d74c225fb18a496b09952da5642e60723ecae543298edd7d82d6";
 const MAX_PHOTO_SIZE_BYTES = 1024 * 1024;
 const REPLACEMENT_FEE_MXN = 150;
 const {
@@ -41,7 +44,8 @@ const {
   PHOTO_OUTPUT_WIDTH,
   PHOTO_OUTPUT_HEIGHT,
   PHOTO_OUTPUT_QUALITY,
-  getCoverCrop
+  getCoverCrop,
+  sha256Hex
 } = window.CredenFlowCore;
 
 // Siluetas genéricas para los datos de ejemplo (no son fotografías de personas reales).
@@ -1135,10 +1139,18 @@ function renderAdminPanel() {
       </div>
     `;
 
-    document.getElementById("admin-login-form").addEventListener("submit", (e) => {
+    document.getElementById("admin-login-form").addEventListener("submit", async (e) => {
       e.preventDefault();
       const pass = document.getElementById("admin-pass-input").value.trim();
-      if (pass === ADMIN_PASSCODE) {
+      let passHash = "";
+      try {
+        passHash = await sha256Hex(pass);
+      } catch (error) {
+        console.error("CredenFlow: no fue posible verificar la clave.", error);
+        showAppNotice("Este navegador no permite verificar la clave. Abre el sitio desde GitHub Pages (https).", true);
+        return;
+      }
+      if (passHash === ADMIN_PASSCODE_SHA256) {
         showAppNotice("");
         isAdminAuthenticated = true;
         renderAdminPanel();

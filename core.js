@@ -62,6 +62,42 @@
     "Más de 9 semestres"
   ]);
 
+  const CAREER_OPTIONS = Object.freeze([
+    "Ing. en Sistemas Computacionales",
+    "Ing. Industrial",
+    "Ing. en Gestión Empresarial",
+    "Ing. Electrónica",
+    "Ing. Mecatrónica"
+  ]);
+
+  const INSTITUTIONAL_EMAIL_DOMAIN = "matehuala.tecnm.mx";
+  // Letras (incluye acentos, ü y ñ) en al menos dos palabras: nombre y apellido.
+  const STUDENT_NAME_PATTERN = /^[A-Za-zÁÉÍÓÚÜÑáéíóúüñ]+(?: [A-Za-zÁÉÍÓÚÜÑáéíóúüñ]+)+$/;
+  const MAX_NAME_LENGTH = 100;
+
+  // Corrección 5 (V4/L8): el correo debe ser exactamente l<control>@matehuala.tecnm.mx.
+  function getInstitutionalEmail(controlNumber) {
+    return `l${String(controlNumber).trim()}@${INSTITUTIONAL_EMAIL_DOMAIN}`;
+  }
+
+  function isValidInstitutionalEmail(email, controlNumber) {
+    return (
+      typeof email === "string" &&
+      CONTROL_NUMBER_PATTERN.test(String(controlNumber)) &&
+      email.trim().toLowerCase() === getInstitutionalEmail(controlNumber)
+    );
+  }
+
+  // Quita espacios repetidos y en los extremos antes de validar y guardar.
+  function normalizeStudentName(name) {
+    return typeof name === "string" ? name.trim().replace(/\s+/g, " ") : "";
+  }
+
+  function isValidStudentName(name) {
+    const normalized = normalizeStudentName(name);
+    return normalized.length <= MAX_NAME_LENGTH && STUDENT_NAME_PATTERN.test(normalized);
+  }
+
   function parseControlNumber(controlNumber, today = new Date()) {
     if (typeof controlNumber !== "string") return null;
     const trimmed = controlNumber.trim();
@@ -310,6 +346,11 @@
     REQUEST_TYPES,
     PAYMENT_STATUSES,
     SEMESTER_OPTIONS,
+    CAREER_OPTIONS,
+    getInstitutionalEmail,
+    isValidInstitutionalEmail,
+    normalizeStudentName,
+    isValidStudentName,
     getNextStatuses,
     validateStatusTransition,
     parseControlNumber,

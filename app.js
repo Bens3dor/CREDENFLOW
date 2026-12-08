@@ -7,6 +7,11 @@ const {
   REQUEST_STATUSES,
   REQUEST_TYPES,
   SEMESTER_OPTIONS,
+  CAREER_OPTIONS,
+  getInstitutionalEmail,
+  isValidInstitutionalEmail,
+  normalizeStudentName,
+  isValidStudentName,
   getNextStatuses,
   validateStatusTransition,
   isValidControlGeneration,
@@ -722,8 +727,11 @@ function renderStudentRegistrationForm(controlNumber) {
               id="reg-email"
               required
               maxlength="100"
-              value="l${escapeHtml(controlNumber.replace(/^l/i, ""))}@matehuala.tecnm.mx"
+              readonly
+              aria-describedby="reg-email-help"
+              value="${escapeHtml(getInstitutionalEmail(controlNumber))}"
             />
+            <span class="muted" id="reg-email-help">Se asigna automáticamente con tu número de control.</span>
           </div>
         </div>
         <div class="grid-2">
@@ -770,14 +778,37 @@ function renderStudentRegistrationForm(controlNumber) {
 
     const newStudent = {
       control: controlNumber,
-      name: document.getElementById("reg-name").value.trim().slice(0, 100),
-      email: document.getElementById("reg-email").value.trim(),
+      name: normalizeStudentName(document.getElementById("reg-name").value),
+      email: document.getElementById("reg-email").value.trim().toLowerCase(),
       career: document.getElementById("reg-career").value,
       semester: selectedSemester
     };
 
-    if (!newStudent.name || appState.students.some((student) => student.control === controlNumber)) {
-      showAppNotice("Verifica el nombre y confirma que el número de control no esté registrado.", true);
+    if (!isValidStudentName(newStudent.name)) {
+      showAppNotice(
+        "Escribe tu nombre completo (nombre y apellido) usando solo letras y espacios, sin números ni símbolos.",
+        true
+      );
+      document.getElementById("reg-name").focus();
+      return;
+    }
+
+    if (!isValidInstitutionalEmail(newStudent.email, controlNumber)) {
+      showAppNotice(
+        `El correo institucional debe ser ${getInstitutionalEmail(controlNumber)} (corresponde a tu número de control).`,
+        true
+      );
+      document.getElementById("reg-email").focus();
+      return;
+    }
+
+    if (!CAREER_OPTIONS.includes(newStudent.career)) {
+      showAppNotice("Selecciona una carrera válida.", true);
+      return;
+    }
+
+    if (appState.students.some((student) => student.control === controlNumber)) {
+      showAppNotice("Este número de control ya está registrado. Regresa e ingresa con él.", true);
       return;
     }
 

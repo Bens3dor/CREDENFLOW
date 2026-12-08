@@ -14,7 +14,8 @@ const {
   getAllowedSemestersForControl,
   isSemesterAllowedForControl,
   getAllowedRequestTypes,
-  isRequestTypeAllowedForSemester,
+  checkRequestTypeAllowed,
+  hasUsedFirstTimeRequest,
   resolvePaymentStatus,
   escapeHtml,
   getLocalDate,
@@ -525,7 +526,7 @@ function renderStudentPortal() {
     `
     : "";
 
-  const allowedTypes = getAllowedRequestTypes(student.semester);
+  const allowedTypes = getAllowedRequestTypes(student, appState.requests);
   const requestTypeOptionsHtml = allowedTypes
     .map((typeOption) => {
       const label =
@@ -538,6 +539,8 @@ function renderStudentPortal() {
 
   const requestFormHelpText = allowedTypes.includes("Primera vez")
     ? "Selecciona el tipo de trámite y adjunta una fotografía clara para tu credencial."
+    : hasUsedFirstTimeRequest(student.control, appState.requests)
+    ? "Ya utilizaste el trámite gratuito de primera vez, por lo que únicamente está disponible la solicitud por reposición."
     : "Tu semestre actual corresponde a semestres superiores, por lo que únicamente está disponible la solicitud por reposición.";
 
   const requestFormHtml = hasPendingRequest
@@ -818,11 +821,9 @@ function handleNewRequest(event) {
     return;
   }
 
-  if (!isRequestTypeAllowedForSemester(type, student.semester)) {
-    showAppNotice(
-      "El trámite por primera vez está disponible únicamente para alumnos de 1.er semestre. Selecciona Reposición.",
-      true
-    );
+  const typeCheck = checkRequestTypeAllowed(type, student, appState.requests);
+  if (!typeCheck.ok) {
+    showAppNotice(typeCheck.message, true);
     renderStudentPortal();
     return;
   }

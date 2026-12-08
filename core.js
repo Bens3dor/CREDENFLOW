@@ -102,14 +102,23 @@
     return yearsSinceAdmission * 2 + (isFallTerm ? 1 : 0);
   }
 
+  // Corrección 4 (N1): el semestre mínimo también depende de la generación.
+  // Solo una generación en su primer año (semestre máximo 1 o 2) puede
+  // declararse de 1.er semestre. Las demás empiezan en 2.º: un alumno puede ir
+  // atrasado por bajas temporales, pero no puede volver a primer semestre.
+  function getMinSemesterNumber(maxSemesterNumber) {
+    return maxSemesterNumber <= 2 ? 1 : 2;
+  }
+
   function getAllowedSemestersForControl(controlNumber, today = new Date()) {
     const parsed = parseControlNumber(controlNumber, today);
     if (!parsed) return [];
 
     const maxSemesterNumber = getMaxSemesterNumber(parsed.generationYY, today);
-    const clampedCount = Math.max(1, Math.min(SEMESTER_OPTIONS.length, maxSemesterNumber));
+    const clampedMax = Math.max(1, Math.min(SEMESTER_OPTIONS.length, maxSemesterNumber));
+    const minSemesterNumber = Math.min(getMinSemesterNumber(maxSemesterNumber), clampedMax);
 
-    return SEMESTER_OPTIONS.slice(0, clampedCount);
+    return SEMESTER_OPTIONS.slice(minSemesterNumber - 1, clampedMax);
   }
 
   function isSemesterAllowedForControl(controlNumber, semester, today = new Date()) {
@@ -124,12 +133,51 @@
     return normalized === "1.er semestre" || normalized === "1.º semestre";
   }
 
-  function getAllowedRequestTypes(semester) {
-    return isFirstSemester(semester) ? ["Primera vez", "Reposición"] : ["Reposición"];
+  // Una solicitud "Primera vez" rechazada no cuenta: el alumno puede corregir
+  // su fotografía y volver a intentarlo.
+  function hasUsedFirstTimeRequest(studentControl, requests) {
+    return (Array.isArray(requests) ? requests : []).some(
+      (request) =>
+        request &&
+        request.studentControl === studentControl &&
+        request.type === "Primera vez" &&
+        request.status !== "Rechazada"
+    );
   }
 
-  function isRequestTypeAllowedForSemester(type, semester) {
-    return REQUEST_TYPES.includes(type) && getAllowedRequestTypes(semester).includes(type);
+  // "Primera vez" (gratuita) exige: 1.er semestre declarado, generación en su
+  // primer año y no haber usado antes ese trámite. "Reposición" siempre aplica.
+  function checkRequestTypeAllowed(type, student, requests, today = new Date()) {
+    if (!REQUEST_TYPES.includes(type)) {
+      return { ok: false, message: "Selecciona un tipo de trámite válido." };
+    }
+    if (type === "Reposición") return { ok: true, message: "" };
+
+    const parsed = student ? parseControlNumber(student.control, today) : null;
+    if (
+      !student ||
+      !isFirstSemester(student.semester) ||
+      !parsed ||
+      getMaxSemesterNumber(parsed.generationYY, today) > 2
+    ) {
+      return {
+        ok: false,
+        message:
+          "El trámite por primera vez está disponible únicamente para alumnos de nuevo ingreso en 1.er semestre. Selecciona Reposición."
+      };
+    }
+    if (hasUsedFirstTimeRequest(student.control, requests)) {
+      return {
+        ok: false,
+        message:
+          "Ya utilizaste el trámite gratuito de primera vez. Para una nueva credencial selecciona Reposición."
+      };
+    }
+    return { ok: true, message: "" };
+  }
+
+  function getAllowedRequestTypes(student, requests, today = new Date()) {
+    return REQUEST_TYPES.filter((type) => checkRequestTypeAllowed(type, student, requests, today).ok);
   }
 
   function resolvePaymentStatus(request) {
@@ -270,7 +318,8 @@
     isSemesterAllowedForControl,
     isFirstSemester,
     getAllowedRequestTypes,
-    isRequestTypeAllowedForSemester,
+    checkRequestTypeAllowed,
+    hasUsedFirstTimeRequest,
     resolvePaymentStatus,
     escapeHtml,
     getLocalDate,

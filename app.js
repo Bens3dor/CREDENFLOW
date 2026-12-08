@@ -36,7 +36,11 @@ const {
   getLocalDate,
   getSafePhotoData,
   isValidState,
-  migrateState
+  migrateState,
+  PHOTO_OUTPUT_WIDTH,
+  PHOTO_OUTPUT_HEIGHT,
+  PHOTO_OUTPUT_QUALITY,
+  getCoverCrop
 } = window.CredenFlowCore;
 
 // Siluetas genéricas para los datos de ejemplo (no son fotografías de personas reales).
@@ -1050,7 +1054,14 @@ function handleNewRequest(event) {
       showAppNotice("No fue posible procesar la fotografía seleccionada.", true);
       return;
     }
-    createRequestWithPhoto(reader.result);
+    resizePhotoForStorage(reader.result, (resizedPhoto) => {
+      if (!resizedPhoto) {
+        setSubmitting(false);
+        showAppNotice("La fotografía no es una imagen válida. Intenta con otro archivo.", true);
+        return;
+      }
+      createRequestWithPhoto(resizedPhoto);
+    });
   };
   reader.onerror = () => {
     console.error("CredenFlow: ocurrió un error al leer la fotografía.", reader.error);
@@ -1058,6 +1069,32 @@ function handleNewRequest(event) {
     showAppNotice("No fue posible leer la fotografía seleccionada. Intenta con otro archivo.", true);
   };
   reader.readAsDataURL(file);
+}
+
+// Corrección 12 (N3): antes de guardar, la foto se recorta al centro y se
+// reduce a 300×380 px en JPEG. Una foto de 1 MB ocupa ~1.3 MB en base64 y
+// localStorage tiene ~5 MB, así que solo cabían unas 3 solicitudes; reducida
+// ocupa decenas de KB. callback recibe el data URL o "" si la imagen no carga.
+function resizePhotoForStorage(dataUrl, callback) {
+  const img = new Image();
+  img.onload = () => {
+    const crop = getCoverCrop(img.naturalWidth, img.naturalHeight, PHOTO_OUTPUT_WIDTH, PHOTO_OUTPUT_HEIGHT);
+    if (!crop) {
+      callback("");
+      return;
+    }
+    const canvas = document.createElement("canvas");
+    canvas.width = PHOTO_OUTPUT_WIDTH;
+    canvas.height = PHOTO_OUTPUT_HEIGHT;
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#ffffff"; // fondo blanco para PNG/WebP con transparencia
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, canvas.width, canvas.height);
+    const resized = getSafePhotoData(canvas.toDataURL("image/jpeg", PHOTO_OUTPUT_QUALITY));
+    callback(resized);
+  };
+  img.onerror = () => callback("");
+  img.src = dataUrl;
 }
 
 // PANEL ADMINISTRATIVO (SERVICIOS ESCOLARES)

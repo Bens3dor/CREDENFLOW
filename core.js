@@ -335,6 +335,32 @@
     });
   }
 
+  // Corrección 12 (N3): tamaño con el que se guarda la foto (proporción de
+  // credencial) y cálculo del recorte centrado tipo "cover".
+  const PHOTO_OUTPUT_WIDTH = 300;
+  const PHOTO_OUTPUT_HEIGHT = 380;
+  const PHOTO_OUTPUT_QUALITY = 0.85;
+
+  function getCoverCrop(sourceWidth, sourceHeight, targetWidth, targetHeight) {
+    if (![sourceWidth, sourceHeight, targetWidth, targetHeight].every((n) => Number.isFinite(n) && n > 0)) {
+      return null;
+    }
+    const targetRatio = targetWidth / targetHeight;
+    let sw = sourceWidth;
+    let sh = sourceHeight;
+    if (sourceWidth / sourceHeight > targetRatio) {
+      sw = sourceHeight * targetRatio; // imagen más ancha: se recortan los lados
+    } else {
+      sh = sourceWidth / targetRatio; // imagen más alta: se recorta arriba y abajo
+    }
+    return {
+      sx: Math.round((sourceWidth - sw) / 2),
+      sy: Math.round((sourceHeight - sh) / 2),
+      sw: Math.round(sw),
+      sh: Math.round(sh)
+    };
+  }
+
   function getSafePhotoData(photoData) {
     return typeof photoData === "string" && PHOTO_DATA_PATTERN.test(photoData) ? photoData : "";
   }
@@ -610,6 +636,10 @@
     getLocalDate,
     getSafePhotoData,
     isValidState,
-    migrateState
+    migrateState,
+    PHOTO_OUTPUT_WIDTH,
+    PHOTO_OUTPUT_HEIGHT,
+    PHOTO_OUTPUT_QUALITY,
+    getCoverCrop
   });
 });

@@ -35,9 +35,13 @@ test("validates stored student and request records", () => {
       {
         control: "22660101",
         name: "Ana Estudiante",
-        email: "ana@example.edu",
-        career: "Ingeniería",
-        semester: "5.º Semestre"
+        // Corrección 10 (V6): la prueba original usaba "ana@example.edu",
+        // "Ingeniería" y "5.º Semestre", valores que la app nunca genera.
+        // Ahora isValidState valida contra las listas, así que se usan
+        // valores reales; los casos inválidos están en tests/state.test.js.
+        email: "l22660101@matehuala.tecnm.mx",
+        career: "Ing. en Sistemas Computacionales",
+        semester: "5.º semestre"
       }
     ],
     requests: [

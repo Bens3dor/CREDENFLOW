@@ -477,35 +477,94 @@
     return `${year}-${month}-${day}`;
   }
 
-  function isValidState(state) {
+  // Corrección 10 (V6): además de los tipos, se validan los VALORES contra las
+  // listas permitidas y los formatos. Datos alterados a mano en localStorage
+  // (estados inventados, semestres inexistentes, fotos que no son imagen,
+  // solicitudes de alumnos que no existen) se rechazan.
+  const FOLIO_PATTERN = /^CF-\d{4}-\d{3,}$/;
+  const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+  const MAX_NOTICE_LENGTH = 600;
+
+  function isValidDateText(value) {
+    return typeof value === "string" && DATE_PATTERN.test(value) && parseLocalDate(value) !== null;
+  }
+
+  function isShortText(value, maxLength = MAX_NOTICE_LENGTH) {
+    return typeof value === "string" && value.length <= maxLength;
+  }
+
+  function isValidStoredStudent(student) {
     return Boolean(
-      state &&
-        Array.isArray(state.students) &&
-        Array.isArray(state.requests) &&
-        state.students.every(
-          (student) =>
-            student &&
-            typeof student.control === "string" &&
-            typeof student.name === "string" &&
-            typeof student.email === "string" &&
-            typeof student.career === "string" &&
-            typeof student.semester === "string"
-        ) &&
-        state.requests.every(
-          (request) =>
-            request &&
-            typeof request.folio === "string" &&
-            typeof request.studentControl === "string" &&
-            typeof request.type === "string" &&
-            typeof request.status === "string" &&
-            typeof request.paymentRef === "string" &&
-            (request.paymentStatus === undefined || PAYMENT_STATUSES.includes(request.paymentStatus)) &&
-            typeof request.photoData === "string" &&
-            typeof request.notice === "string" &&
-            typeof request.createdAt === "string" &&
-            (request.deliveredAt === null || typeof request.deliveredAt === "string")
-        )
+      student &&
+        typeof student.control === "string" &&
+        CONTROL_NUMBER_PATTERN.test(student.control) &&
+        typeof student.name === "string" &&
+        student.name.trim().length > 0 &&
+        student.name.length <= MAX_NAME_LENGTH &&
+        isValidInstitutionalEmail(student.email, student.control) &&
+        CAREER_OPTIONS.includes(student.career) &&
+        SEMESTER_OPTIONS.includes(student.semester)
     );
+  }
+
+  function isValidHistoryEntry(entry) {
+    return Boolean(
+      entry &&
+        isValidDateText(entry.date) &&
+        REQUEST_STATUSES.includes(entry.status) &&
+        (entry.paymentStatus === undefined || PAYMENT_STATUSES.includes(entry.paymentStatus)) &&
+        isShortText(entry.message)
+    );
+  }
+
+  function isValidStoredRequest(request, studentControls) {
+    return Boolean(
+      request &&
+        typeof request.folio === "string" &&
+        FOLIO_PATTERN.test(request.folio) &&
+        studentControls.has(request.studentControl) &&
+        REQUEST_TYPES.includes(request.type) &&
+        REQUEST_STATUSES.includes(request.status) &&
+        isShortText(request.paymentRef, 100) &&
+        (request.paymentStatus === undefined || PAYMENT_STATUSES.includes(request.paymentStatus)) &&
+        typeof request.photoData === "string" &&
+        (request.photoData === "" || getSafePhotoData(request.photoData) !== "") &&
+        isShortText(request.notice) &&
+        isValidDateText(request.createdAt) &&
+        (request.deliveredAt === null || isValidDateText(request.deliveredAt)) &&
+        (request.statusChangedAt === undefined || isValidDateText(request.statusChangedAt)) &&
+        (request.history === undefined ||
+          (Array.isArray(request.history) &&
+            request.history.length <= MAX_HISTORY_ENTRIES &&
+            request.history.every(isValidHistoryEntry)))
+    );
+  }
+
+  function isValidState(state) {
+    if (!state || !Array.isArray(state.students) || !Array.isArray(state.requests)) return false;
+    if (!state.students.every(isValidStoredStudent)) return false;
+
+    const studentControls = new Set(state.students.map((student) => student.control));
+    const folios = new Set(state.requests.map((request) => request && request.folio));
+    if (studentControls.size !== state.students.length || folios.size !== state.requests.length) {
+      return false; // números de control o folios duplicados
+    }
+    return state.requests.every((request) => isValidStoredRequest(request, studentControls));
+  }
+
+  // Ajusta etiquetas de versiones anteriores antes de validar, para no
+  // descartar datos guardados por un cambio de redacción.
+  const LEGACY_SEMESTER_LABELS = Object.freeze({ "3.º semestre": "3.er semestre", "1.º semestre": "1.er semestre" });
+
+  function migrateState(state) {
+    if (state && Array.isArray(state.students)) {
+      state.students.forEach((student) => {
+        if (student && LEGACY_SEMESTER_LABELS[student.semester]) {
+          student.semester = LEGACY_SEMESTER_LABELS[student.semester];
+        }
+      });
+    }
+    return state;
   }
 
   return Object.freeze({
@@ -550,6 +609,7 @@
     escapeHtml,
     getLocalDate,
     getSafePhotoData,
-    isValidState
+    isValidState,
+    migrateState
   });
 });

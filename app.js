@@ -35,7 +35,8 @@ const {
   escapeHtml,
   getLocalDate,
   getSafePhotoData,
-  isValidState
+  isValidState,
+  migrateState
 } = window.CredenFlowCore;
 
 const DEFAULT_DATA = {
@@ -130,7 +131,8 @@ function loadState() {
     }
 
     const parsed = JSON.parse(saved);
-    if (isValidState(parsed)) return normalizeState(parsed);
+    const migrated = migrateState(parsed);
+    if (isValidState(migrated)) return normalizeState(migrated);
 
     console.error("CredenFlow: los datos guardados no tienen el formato esperado.");
     showAppNotice("Los datos guardados no son válidos. Se mostrarán los datos de demostración.", true);

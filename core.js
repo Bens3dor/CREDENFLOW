@@ -47,7 +47,14 @@
 
   const REQUEST_TYPES = Object.freeze(["Primera vez", "Reposición"]);
 
-  const PAYMENT_STATUSES = Object.freeze(["Pagado", "Pago pendiente"]);
+  const PAYMENT_STATUSES = Object.freeze(["Pagado", "Pago pendiente", "Pago por verificar"]);
+
+  // Corrección 6 (V5): el alumno solo REPORTA su pago; Servicios Escolares
+  // lo CONFIRMA (o indica que no lo encontró) desde el panel.
+  const PAYMENT_TRANSITIONS = Object.freeze({
+    alumno: Object.freeze({ "Pago pendiente": Object.freeze(["Pago por verificar"]) }),
+    admin: Object.freeze({ "Pago por verificar": Object.freeze(["Pagado", "Pago pendiente"]) })
+  });
 
   const SEMESTER_OPTIONS = Object.freeze([
     "1.er semestre",
@@ -228,6 +235,41 @@
     return refText.includes("verificado") || refText.includes("pagado") ? "Pagado" : "Pago pendiente";
   }
 
+  // actor: "alumno" o "admin". Devuelve { ok, message }.
+  function validatePaymentTransition(request, nextPaymentStatus, actor) {
+    if (!request || request.type !== "Reposición") {
+      return { ok: false, message: "El trámite de primera vez es gratuito y no requiere pago." };
+    }
+    if (request.status === "Rechazada" || request.status === "Entregada") {
+      return { ok: false, message: `La solicitud está «${request.status}»; ya no se registran pagos.` };
+    }
+    const current = resolvePaymentStatus(request);
+    const allowed = (PAYMENT_TRANSITIONS[actor] || {})[current] || [];
+    if (!allowed.includes(nextPaymentStatus)) {
+      const message =
+        actor === "alumno" && current === "Pago por verificar"
+          ? "Tu pago ya fue reportado y está en verificación por Servicios Escolares."
+          : current === "Pagado"
+          ? "El pago de esta solicitud ya está confirmado."
+          : actor === "alumno"
+          ? "Solo Servicios Escolares puede confirmar un pago."
+          : "Solo se puede confirmar un pago que el alumno ya reportó.";
+      return { ok: false, message };
+    }
+    return { ok: true, message: "" };
+  }
+
+  // Extrae la referencia base ("REF-…") sin el estado entre paréntesis.
+  function getPaymentRefBase(paymentRef) {
+    const match = String(paymentRef || "").match(/REF-[0-9-]+[0-9]/);
+    return match ? match[0] : "";
+  }
+
+  function formatPaymentRef(paymentRef, paymentStatus) {
+    const base = getPaymentRefBase(paymentRef);
+    return base ? `${base} (${paymentStatus})` : String(paymentRef || "");
+  }
+
   function getNextStatuses(currentStatus) {
     return STATUS_TRANSITIONS[currentStatus] ? [...STATUS_TRANSITIONS[currentStatus]] : [];
   }
@@ -353,6 +395,9 @@
     isValidStudentName,
     getNextStatuses,
     validateStatusTransition,
+    validatePaymentTransition,
+    getPaymentRefBase,
+    formatPaymentRef,
     parseControlNumber,
     isValidControlGeneration,
     getAllowedSemestersForControl,

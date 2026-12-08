@@ -14,6 +14,8 @@ const {
   isValidStudentName,
   getNextStatuses,
   validateStatusTransition,
+  validatePaymentTransition,
+  formatPaymentRef,
   isValidControlGeneration,
   getInvalidGenerationMessage,
   getAllowedSemestersForControl,
@@ -339,9 +341,11 @@ function getStatusBadge(status) {
 }
 
 function getPaymentStatusBadge(paymentStatus) {
-  const normalized = paymentStatus === "Pagado" ? "Pagado" : "Pago pendiente";
-  if (normalized === "Pagado") {
+  if (paymentStatus === "Pagado") {
     return `<span class="badge badge-success">Pagado</span>`;
+  }
+  if (paymentStatus === "Pago por verificar") {
+    return `<span class="badge badge-warn">Pago por verificar</span>`;
   }
   return `<span class="badge badge-warn">Pago pendiente</span>`;
 }
@@ -517,15 +521,24 @@ function renderStudentPortal() {
           <strong>Referencia asociada:</strong> ${escapeHtml(latestReq.paymentRef)}
         </p>
         ${
-          latestPaymentStatus === "Pago pendiente"
-            ? `<div class="action-row">
+          latestPaymentStatus === "Pago pendiente" && validatePaymentTransition(latestReq, "Pago por verificar", "alumno").ok
+            ? `<p class="muted" style="margin:10px 0 0; font-size:0.88rem;">
+                 Realiza el pago en caja o banco con la referencia indicada y después repórtalo aquí. Servicios Escolares lo verificará.
+               </p>
+               <div class="action-row">
                  <button type="button" class="btn btn-primary" id="btn-simulate-payment" data-folio="${escapeHtml(latestReq.folio)}">
-                   Realizar pago
+                   Reportar pago realizado
                  </button>
                </div>`
-            : `<div class="notice-box" style="margin-top:12px;">
-                 El pago simulado de <strong>$${REPLACEMENT_FEE_MXN}.00 MXN</strong> quedó registrado como <strong>Pagado</strong> para el folio <strong>${escapeHtml(latestReq.folio)}</strong>.
+            : latestPaymentStatus === "Pago por verificar"
+            ? `<div class="notice-box" style="margin-top:12px;">
+                 Reportaste el pago de <strong>$${REPLACEMENT_FEE_MXN}.00 MXN</strong> para el folio <strong>${escapeHtml(latestReq.folio)}</strong>. Servicios Escolares lo está verificando.
                </div>`
+            : latestPaymentStatus === "Pagado"
+            ? `<div class="notice-box" style="margin-top:12px;">
+                 Servicios Escolares confirmó tu pago de <strong>$${REPLACEMENT_FEE_MXN}.00 MXN</strong> para el folio <strong>${escapeHtml(latestReq.folio)}</strong>.
+               </div>`
+            : ""
         }
       </div>
     `
@@ -618,7 +631,7 @@ function renderStudentPortal() {
   if (payButton) {
     payButton.addEventListener("click", () => {
       const targetFolio = payButton.dataset.folio;
-      handleSimulatedPayment(student.control, targetFolio);
+      handleReportPayment(student.control, targetFolio);
     });
   }
 
@@ -655,37 +668,63 @@ function renderStudentPortal() {
   }
 }
 
-function handleSimulatedPayment(studentControl, folio) {
-  const reqIndex = appState.requests.findIndex(
+// El alumno no puede marcar su pago como "Pagado": solo lo reporta y queda
+// "Pago por verificar" hasta que Servicios Escolares lo confirme en el panel.
+function handleReportPayment(studentControl, folio) {
+  const targetReq = appState.requests.find(
     (item) => item.studentControl === studentControl && item.folio === folio
   );
-  if (reqIndex === -1) {
+  if (!targetReq) {
     showAppNotice("No se encontró la solicitud asociada para registrar el pago.", true);
     return;
   }
 
-  const targetReq = appState.requests[reqIndex];
-  if (targetReq.type !== "Reposición") {
-    showAppNotice("El trámite de primera vez es gratuito y no requiere pago.", true);
-    return;
-  }
-
-  if (resolvePaymentStatus(targetReq) === "Pagado") {
+  const check = validatePaymentTransition(targetReq, "Pago por verificar", "alumno");
+  if (!check.ok) {
     renderStudentPortal();
+    showAppNotice(check.message, true);
     return;
   }
 
-  const baseRefMatch = String(targetReq.paymentRef || "").match(/REF-\d+/);
-  const baseRef = baseRefMatch ? baseRefMatch[0] : `REF-${Math.floor(100000 + Math.random() * 900000)}`;
-
-  targetReq.paymentStatus = "Pagado";
-  targetReq.paymentRef = `${baseRef} (Pagado)`;
+  targetReq.paymentStatus = "Pago por verificar";
+  targetReq.paymentRef = formatPaymentRef(targetReq.paymentRef, "Pago por verificar");
 
   const saved = saveState(appState, true);
   if (!saved) return;
 
   renderStudentPortal();
-  showAppNotice(`Pago simulado de $${REPLACEMENT_FEE_MXN} registrado correctamente para el folio ${targetReq.folio}.`);
+  showAppNotice(
+    `Pago reportado para el folio ${targetReq.folio}. Servicios Escolares lo verificará antes de continuar con tu trámite.`
+  );
+}
+
+// Servicios Escolares confirma el pago reportado o indica que no lo encontró.
+function handleAdminPaymentDecision(idx, nextPaymentStatus) {
+  const targetReq = appState.requests[idx];
+  if (!targetReq) return;
+
+  const check = validatePaymentTransition(targetReq, nextPaymentStatus, "admin");
+  if (!check.ok) {
+    showAppNotice(check.message, true);
+    return;
+  }
+
+  targetReq.paymentStatus = nextPaymentStatus;
+  targetReq.paymentRef = formatPaymentRef(targetReq.paymentRef, nextPaymentStatus);
+  targetReq.notice =
+    nextPaymentStatus === "Pagado"
+      ? "Servicios Escolares confirmó tu pago. Tu solicitud continúa en revisión."
+      : "Servicios Escolares no encontró tu pago. Verifica la referencia y vuelve a reportarlo.";
+
+  const saved = saveState(appState, true);
+  if (!saved) return;
+
+  renderAdminPanel();
+  showAppNotice(
+    nextPaymentStatus === "Pagado"
+      ? `Pago confirmado para el folio ${targetReq.folio}.`
+      : `El pago del folio ${targetReq.folio} regresó a «Pago pendiente».`
+  );
 }
 
 function renderStudentRegistrationForm(controlNumber) {
@@ -1077,6 +1116,18 @@ function renderAdminPanel() {
           </td>
           <td style="padding:12px 8px; font-size:0.85rem;">
             ${getPaymentStatusBadge(paymentStatus)}
+            ${
+              validatePaymentTransition(req, "Pagado", "admin").ok
+                ? `<div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:6px;">
+                     <button type="button" class="btn btn-primary btn-confirm-payment" data-index="${originalIndex}" style="padding:4px 8px; font-size:0.75rem;">
+                       Confirmar pago
+                     </button>
+                     <button type="button" class="btn btn-outline btn-reject-payment" data-index="${originalIndex}" style="padding:4px 8px; font-size:0.75rem;">
+                       Pago no encontrado
+                     </button>
+                   </div>`
+                : ""
+            }
           </td>
           <td style="padding:12px 8px;">
             ${getStatusBadge(req.status)}
@@ -1305,6 +1356,14 @@ function renderAdminPanel() {
         }
       }
     });
+  });
+
+  container.querySelectorAll(".btn-confirm-payment").forEach((btn) => {
+    btn.addEventListener("click", () => handleAdminPaymentDecision(Number(btn.dataset.index), "Pagado"));
+  });
+
+  container.querySelectorAll(".btn-reject-payment").forEach((btn) => {
+    btn.addEventListener("click", () => handleAdminPaymentDecision(Number(btn.dataset.index), "Pago pendiente"));
   });
 
   container.querySelectorAll(".btn-deliver-req").forEach((btn) => {

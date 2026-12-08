@@ -439,14 +439,17 @@ function renderStudentPortal() {
         showAppNotice("El número de control debe contener exactamente 8 dígitos.", true);
         return;
       }
-      if (!isValidControlGeneration(ctrl)) {
+      // Un alumno ya registrado siempre puede consultar su expediente, aunque su
+      // generación ya no esté en el rango vigente. El rango solo aplica a
+      // registros nuevos.
+      const existing = appState.students.find((s) => s.control === ctrl);
+      if (!existing && !isValidControlGeneration(ctrl)) {
         showAppNotice(getInvalidGenerationMessage(), true);
         return;
       }
       showAppNotice("");
       pendingControlLookup = ctrl;
 
-      const existing = appState.students.find((s) => s.control.toLowerCase() === ctrl.toLowerCase());
       if (existing) {
         activeStudentControl = existing.control;
         renderStudentPortal();

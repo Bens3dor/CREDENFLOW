@@ -62,3 +62,13 @@ test("V5: la referencia conserva su número y actualiza el estado", () => {
   assert.equal(formatPaymentRef("REF-991045 (Pago pendiente)", "Pago por verificar"), "REF-991045 (Pago por verificar)");
   assert.equal(formatPaymentRef("Sin referencia", "Pagado"), "Sin referencia");
 });
+
+// Corrección 13 (N5)
+const { getPaymentLabel } = require("../core.js");
+
+test("N5: Primera vez se muestra como «Sin costo», no como «Pagado»", () => {
+  assert.equal(getPaymentLabel({ type: "Primera vez", paymentStatus: "Pagado" }), "Sin costo");
+  assert.equal(getPaymentLabel(replacement({ paymentStatus: "Pagado" })), "Pagado");
+  assert.equal(getPaymentLabel(replacement()), "Pago pendiente");
+  assert.equal(getPaymentLabel(replacement({ paymentStatus: "Pago por verificar" })), "Pago por verificar");
+});

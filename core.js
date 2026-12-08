@@ -259,6 +259,14 @@
     return { ok: true, message: "" };
   }
 
+  // Corrección 13 (N5): texto que se muestra en pantalla. Internamente
+  // "Primera vez" se guarda como "Pagado" para que cumpla la regla de pago,
+  // pero al personal y al alumno se les muestra "Sin costo".
+  function getPaymentLabel(request) {
+    if (request && request.type === "Primera vez") return "Sin costo";
+    return resolvePaymentStatus(request);
+  }
+
   // Extrae la referencia base ("REF-…") sin el estado entre paréntesis.
   function getPaymentRefBase(paymentRef) {
     const match = String(paymentRef || "").match(/REF-[0-9-]+[0-9]/);
@@ -623,6 +631,7 @@
     validatePaymentTransition,
     getPaymentRefBase,
     formatPaymentRef,
+    getPaymentLabel,
     parseControlNumber,
     isValidControlGeneration,
     getAllowedSemestersForControl,

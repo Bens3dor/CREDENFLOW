@@ -16,6 +16,7 @@ const {
   validateStatusTransition,
   validatePaymentTransition,
   formatPaymentRef,
+  getPaymentLabel,
   REVIEW_ALERT_DAYS,
   PICKUP_ALERT_DAYS,
   generateFolio,
@@ -177,7 +178,15 @@ let pendingControlLookup = "";
 let isAdminAuthenticated = false;
 let adminSearchQuery = "";
 let adminStatusFilter = "ALL";
-const adminRejectReasonDrafts = {};
+// Corrección 13 (N4): borradores del panel por folio (estado elegido, motivo
+// de rechazo y aviso). La búsqueda vuelve a dibujar la tabla en cada tecla; sin
+// esto se perdía lo que el personal estaba escribiendo y aún no guardaba.
+const adminRowDrafts = {};
+
+function getAdminRowDraft(folio) {
+  if (!adminRowDrafts[folio]) adminRowDrafts[folio] = {};
+  return adminRowDrafts[folio];
+}
 
 // NAVEGACIÓN ENTRE VISTAS
 function showView(viewName) {
@@ -373,6 +382,10 @@ function getStatusBadge(status) {
 }
 
 function getPaymentStatusBadge(paymentStatus) {
+  // Corrección 13 (N5): "Primera vez" es gratuita; se muestra "Sin costo".
+  if (paymentStatus === "Sin costo") {
+    return `<span class="badge badge-success">Sin costo</span>`;
+  }
   if (paymentStatus === "Pagado") {
     return `<span class="badge badge-success">Pagado</span>`;
   }
@@ -1189,11 +1202,11 @@ function renderAdminPanel() {
     PHOTO_REQUIRED: "requiere fotografía",
     PAYMENT_REQUIRED: "requiere pago confirmado"
   };
-  const statusSelectOptions = (req) =>
+  const statusSelectOptions = (req, selectedStatus) =>
     [req.status, ...getNextStatuses(req.status)]
       .map((st) => {
         const check = validateStatusTransition(req, st);
-        const selectedAttr = req.status === st ? " selected" : "";
+        const selectedAttr = selectedStatus === st ? " selected" : "";
         const disabledAttr = check.ok ? "" : " disabled";
         const label = check.ok ? st : `${st} (${BLOCKED_STATUS_LABELS[check.code] || "no disponible"})`;
         return `<option value="${escapeHtml(st)}"${selectedAttr}${disabledAttr}>${escapeHtml(label)}</option>`;
@@ -1221,7 +1234,6 @@ function renderAdminPanel() {
         ? `<img src="${escapeHtml(photoData)}" alt="Foto de ${escapeHtml(student.name)}" class="admin-photo-thumb" />`
         : `<div class="admin-photo-thumb" style="display:grid; place-items:center; font-size:0.7rem; color:var(--muted);">Sin foto</div>`;
 
-      const paymentStatus = resolvePaymentStatus(req);
       const isFinalStatus = getNextStatuses(req.status).length === 0;
       const deliverCheck = validateStatusTransition(req, "Entregada");
       const canDeliver = deliverCheck.ok && req.status !== "Entregada";
@@ -1232,13 +1244,13 @@ function renderAdminPanel() {
         : req.status === "Lista para recoger"
         ? deliverCheck.message
         : "Solo se puede entregar una solicitud en estado «Lista para recoger».";
-      const isRejectedSelected = req.status === "Rechazada";
+      const draft = adminRowDrafts[req.folio] || {};
+      const selectedStatus =
+        draft.status && validateStatusTransition(req, draft.status).ok ? draft.status : req.status;
+      const isRejectedSelected = selectedStatus === "Rechazada";
       const existingRejectReason =
-        adminRejectReasonDrafts[originalIndex] !== undefined
-          ? adminRejectReasonDrafts[originalIndex]
-          : req.status === "Rechazada"
-          ? req.notice
-          : "";
+        draft.reason !== undefined ? draft.reason : req.status === "Rechazada" ? req.notice : "";
+      const noticeValue = draft.notice !== undefined ? draft.notice : req.notice;
 
       return `
         <tr style="border-bottom:1px solid var(--border);">
@@ -1256,7 +1268,7 @@ function renderAdminPanel() {
             </div>
           </td>
           <td style="padding:12px 8px; font-size:0.85rem;">
-            ${getPaymentStatusBadge(paymentStatus)}
+            ${getPaymentStatusBadge(getPaymentLabel(req))}
             ${
               validatePaymentTransition(req, "Pagado", "admin").ok
                 ? `<div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:6px;">
@@ -1287,7 +1299,7 @@ function renderAdminPanel() {
           <td style="padding:12px 8px;">
             <div style="display:flex; flex-direction:column; gap:6px; min-width:225px;">
               <select class="admin-status-select" data-index="${originalIndex}" aria-label="Estado de la solicitud ${escapeHtml(req.folio)}"${isFinalStatus ? ` disabled title="Estado final: no admite más cambios."` : ""}>
-                ${statusSelectOptions(req)}
+                ${statusSelectOptions(req, selectedStatus)}
               </select>
               <input
                 type="text"
@@ -1302,7 +1314,7 @@ function renderAdminPanel() {
                 type="text"
                 class="admin-notice-input"
                 data-index="${originalIndex}"
-                value="${escapeHtml(req.notice)}"
+                value="${escapeHtml(noticeValue)}"
                 placeholder="Mensaje para el alumno..."
                 aria-label="Aviso para el alumno en solicitud ${escapeHtml(req.folio)}"
               />
@@ -1410,7 +1422,7 @@ function renderAdminPanel() {
   document.getElementById("btn-reset-system").addEventListener("click", () => {
     if (confirm("¿Restablecer los datos iniciales del sistema?")) {
       appState = cloneDefaultData();
-      Object.keys(adminRejectReasonDrafts).forEach((k) => delete adminRejectReasonDrafts[k]);
+      Object.keys(adminRowDrafts).forEach((k) => delete adminRowDrafts[k]);
       saveState(appState);
       renderAdminPanel();
     }
@@ -1419,6 +1431,7 @@ function renderAdminPanel() {
   container.querySelectorAll(".admin-status-select").forEach((selectEl) => {
     selectEl.addEventListener("change", () => {
       const idx = Number(selectEl.dataset.index);
+      if (appState.requests[idx]) getAdminRowDraft(appState.requests[idx].folio).status = selectEl.value;
       const reasonInput = container.querySelector(`.admin-reject-reason-input[data-index="${idx}"]`);
       const noticeInput = container.querySelector(`.admin-notice-input[data-index="${idx}"]`);
       if (!reasonInput) return;
@@ -1437,8 +1450,15 @@ function renderAdminPanel() {
 
   container.querySelectorAll(".admin-reject-reason-input").forEach((reasonEl) => {
     reasonEl.addEventListener("input", () => {
-      const idx = Number(reasonEl.dataset.index);
-      adminRejectReasonDrafts[idx] = reasonEl.value;
+      const req = appState.requests[Number(reasonEl.dataset.index)];
+      if (req) getAdminRowDraft(req.folio).reason = reasonEl.value;
+    });
+  });
+
+  container.querySelectorAll(".admin-notice-input").forEach((noticeEl) => {
+    noticeEl.addEventListener("input", () => {
+      const req = appState.requests[Number(noticeEl.dataset.index)];
+      if (req) getAdminRowDraft(req.folio).notice = noticeEl.value;
     });
   });
 
@@ -1477,10 +1497,7 @@ function renderAdminPanel() {
       }
 
       applyStatusChange(appState.requests[idx], nextStatus, finalNotice);
-
-      if (nextStatus !== "Rechazada") {
-        delete adminRejectReasonDrafts[idx];
-      }
+      delete adminRowDrafts[appState.requests[idx].folio];
 
       const saved = saveState(appState, true);
       if (!saved) return;
@@ -1533,7 +1550,7 @@ function renderAdminPanel() {
         );
         return;
       }
-      delete adminRejectReasonDrafts[idx];
+      delete adminRowDrafts[currentReq.folio];
       applyStatusChange(
         appState.requests[idx],
         "Entregada",

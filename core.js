@@ -10,9 +10,21 @@
 })(globalThis, function () {
   const CONTROL_NUMBER_PATTERN = /^\d{8}$/;
   const PHOTO_DATA_PATTERN = /^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/]+={0,2}$/;
-  const MIN_GENERATION_YY = 21;
-  const MAX_GENERATION_YY = 26;
-  const REFERENCE_YEAR = 2026;
+  // Corrección 3 (L1): el rango de generaciones ya no está fijo en 21–26.
+  // Se calcula con la fecha actual: la generación más reciente es la del año
+  // en curso y se aceptan las 5 anteriores (en 2026: 21 a 26; en 2027: 22 a 27).
+  const GENERATIONS_BACK = 5;
+  // Mes (1–12) en que inicia el semestre de agosto–diciembre.
+  const FALL_SEMESTER_START_MONTH = 8;
+
+  function toValidDate(today) {
+    return today instanceof Date && !Number.isNaN(today.getTime()) ? today : new Date();
+  }
+
+  function getGenerationRange(today = new Date()) {
+    const maxYY = toValidDate(today).getFullYear() % 100;
+    return { minYY: maxYY - GENERATIONS_BACK, maxYY };
+  }
 
   const REQUEST_STATUSES = Object.freeze([
     "En revisión",
@@ -50,13 +62,14 @@
     "Más de 9 semestres"
   ]);
 
-  function parseControlNumber(controlNumber) {
+  function parseControlNumber(controlNumber, today = new Date()) {
     if (typeof controlNumber !== "string") return null;
     const trimmed = controlNumber.trim();
     if (!CONTROL_NUMBER_PATTERN.test(trimmed)) return null;
 
     const generationYY = Number(trimmed.slice(0, 2));
-    if (generationYY < MIN_GENERATION_YY || generationYY > MAX_GENERATION_YY) {
+    const { minYY, maxYY } = getGenerationRange(today);
+    if (generationYY < minYY || generationYY > maxYY) {
       return null;
     }
 
@@ -67,24 +80,41 @@
     };
   }
 
-  function isValidControlGeneration(controlNumber) {
-    return parseControlNumber(controlNumber) !== null;
+  function isValidControlGeneration(controlNumber, today = new Date()) {
+    return parseControlNumber(controlNumber, today) !== null;
   }
 
-  function getAllowedSemestersForControl(controlNumber, currentYear = new Date().getFullYear()) {
-    const parsed = parseControlNumber(controlNumber);
+  function getInvalidGenerationMessage(today = new Date()) {
+    const { minYY, maxYY } = getGenerationRange(today);
+    return (
+      `Número de control inválido. Ingresa un número de control de una generación válida, ` +
+      `del ${minYY} al ${maxYY} (ej. ${minYY}660988 o ${maxYY}660988).`
+    );
+  }
+
+  // Semestre máximo que puede cursar la generación en la fecha indicada.
+  // Se asume ingreso en agosto: en dic. 2026 la generación 26 va en 1.er
+  // semestre; en feb. 2027 en 2.º; en ago. 2027 en 3.er.
+  function getMaxSemesterNumber(generationYY, today = new Date()) {
+    const date = toValidDate(today);
+    const yearsSinceAdmission = date.getFullYear() - (2000 + generationYY);
+    const isFallTerm = date.getMonth() + 1 >= FALL_SEMESTER_START_MONTH;
+    return yearsSinceAdmission * 2 + (isFallTerm ? 1 : 0);
+  }
+
+  function getAllowedSemestersForControl(controlNumber, today = new Date()) {
+    const parsed = parseControlNumber(controlNumber, today);
     if (!parsed) return [];
 
-    const yearDelta = Number.isFinite(currentYear) ? currentYear - REFERENCE_YEAR : 0;
-    const baseMaxSemesterNumber = 1 + 2 * (MAX_GENERATION_YY - parsed.generationYY) + 2 * yearDelta;
-    const clampedCount = Math.max(1, Math.min(SEMESTER_OPTIONS.length, baseMaxSemesterNumber));
+    const maxSemesterNumber = getMaxSemesterNumber(parsed.generationYY, today);
+    const clampedCount = Math.max(1, Math.min(SEMESTER_OPTIONS.length, maxSemesterNumber));
 
     return SEMESTER_OPTIONS.slice(0, clampedCount);
   }
 
-  function isSemesterAllowedForControl(controlNumber, semester, currentYear = new Date().getFullYear()) {
+  function isSemesterAllowedForControl(controlNumber, semester, today = new Date()) {
     if (typeof semester !== "string") return false;
-    const allowed = getAllowedSemestersForControl(controlNumber, currentYear);
+    const allowed = getAllowedSemestersForControl(controlNumber, today);
     return allowed.includes(semester);
   }
 
@@ -224,8 +254,9 @@
 
   return Object.freeze({
     CONTROL_NUMBER_PATTERN,
-    MIN_GENERATION_YY,
-    MAX_GENERATION_YY,
+    getGenerationRange,
+    getInvalidGenerationMessage,
+    getMaxSemesterNumber,
     REQUEST_STATUSES,
     STATUS_TRANSITIONS,
     REQUEST_TYPES,

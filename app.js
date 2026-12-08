@@ -2,8 +2,6 @@ const STORAGE_KEY = "credenflow_portal_v2";
 const ADMIN_PASSCODE = "admin2026";
 const MAX_PHOTO_SIZE_BYTES = 1024 * 1024;
 const REPLACEMENT_FEE_MXN = 150;
-const INVALID_GENERATION_MESSAGE =
-  "Número de control inválido. Ingresa un número de control de una generación válida, del 21 al 26 (ej. 21660988 o 26660988).";
 const {
   CONTROL_NUMBER_PATTERN,
   REQUEST_STATUSES,
@@ -12,6 +10,7 @@ const {
   getNextStatuses,
   validateStatusTransition,
   isValidControlGeneration,
+  getInvalidGenerationMessage,
   getAllowedSemestersForControl,
   isSemesterAllowedForControl,
   getAllowedRequestTypes,
@@ -382,7 +381,7 @@ function renderStudentPortal() {
         return;
       }
       if (!isValidControlGeneration(ctrl)) {
-        showAppNotice(INVALID_GENERATION_MESSAGE, true);
+        showAppNotice(getInvalidGenerationMessage(), true);
         return;
       }
       showAppNotice("");
@@ -686,7 +685,7 @@ function renderStudentRegistrationForm(controlNumber) {
     activeStudentControl = null;
     pendingControlLookup = "";
     renderStudentPortal();
-    showAppNotice(INVALID_GENERATION_MESSAGE, true);
+    showAppNotice(getInvalidGenerationMessage(), true);
     return;
   }
 
@@ -753,7 +752,7 @@ function renderStudentRegistrationForm(controlNumber) {
   document.getElementById("register-student-form").addEventListener("submit", (e) => {
     e.preventDefault();
     if (!isValidControlGeneration(controlNumber)) {
-      showAppNotice(INVALID_GENERATION_MESSAGE, true);
+      showAppNotice(getInvalidGenerationMessage(), true);
       return;
     }
 

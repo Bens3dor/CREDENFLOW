@@ -339,8 +339,138 @@
     return typeof photoData === "string" && PHOTO_DATA_PATTERN.test(photoData) ? photoData : "";
   }
 
-  function getLocalDate() {
-    const now = new Date();
+  // ---------------------------------------------------------------------------
+  // Corrección 8: automatizaciones que se ejecutan dentro del navegador.
+  // ---------------------------------------------------------------------------
+
+  // Días sin revisión antes de marcar una solicitud como atrasada, y días en
+  // "Lista para recoger" antes de recordar que nadie la ha recogido.
+  const REVIEW_ALERT_DAYS = 3;
+  const PICKUP_ALERT_DAYS = 10;
+  const MAX_HISTORY_ENTRIES = 50;
+
+  // Folio consecutivo por año: CF-2026-001, CF-2026-002, ...
+  function generateFolio(requests, today = new Date()) {
+    const year = toValidDate(today).getFullYear();
+    const prefix = `CF-${year}-`;
+    const used = new Set((Array.isArray(requests) ? requests : []).map((request) => request && request.folio));
+    let sequence = 1;
+    (Array.isArray(requests) ? requests : []).forEach((request) => {
+      const folio = request && typeof request.folio === "string" ? request.folio : "";
+      if (folio.startsWith(prefix)) {
+        const number = Number(folio.slice(prefix.length));
+        if (Number.isInteger(number) && number >= sequence) sequence = number + 1;
+      }
+    });
+    while (used.has(`${prefix}${String(sequence).padStart(3, "0")}`)) sequence += 1;
+    return `${prefix}${String(sequence).padStart(3, "0")}`;
+  }
+
+  // Referencia de pago derivada del folio, con dígito verificador (Luhn) para
+  // detectar errores de captura: CF-2026-002 → REF-2026002-x.
+  function getLuhnCheckDigit(digits) {
+    let sum = 0;
+    for (let i = 0; i < digits.length; i += 1) {
+      let value = Number(digits[digits.length - 1 - i]);
+      if (i % 2 === 0) {
+        value *= 2;
+        if (value > 9) value -= 9;
+      }
+      sum += value;
+    }
+    return (10 - (sum % 10)) % 10;
+  }
+
+  function getPaymentReference(folio) {
+    const match = /^CF-(\d{4})-(\d{3,})$/.exec(String(folio || ""));
+    if (!match) return "";
+    const digits = `${match[1]}${match[2]}`;
+    return `REF-${digits}-${getLuhnCheckDigit(digits)}`;
+  }
+
+  function isValidPaymentReference(reference) {
+    const match = /^REF-(\d+)-(\d)$/.exec(String(reference || ""));
+    return Boolean(match) && getLuhnCheckDigit(match[1]) === Number(match[2]);
+  }
+
+  // Bandeja de avisos: cada cambio queda registrado en request.history.
+  // Es una SIMULACIÓN de notificación dentro del portal; no se envía correo.
+  function appendHistory(request, message, today = new Date()) {
+    if (!request || typeof request !== "object") return request;
+    if (!Array.isArray(request.history)) request.history = [];
+    request.history.push({
+      date: getLocalDate(today),
+      status: request.status,
+      paymentStatus: resolvePaymentStatus(request),
+      message: String(message || "")
+    });
+    if (request.history.length > MAX_HISTORY_ENTRIES) {
+      request.history.splice(0, request.history.length - MAX_HISTORY_ENTRIES);
+    }
+    return request;
+  }
+
+  // Cambia el estado y deja constancia de la fecha y del aviso en la bandeja.
+  function applyStatusChange(request, nextStatus, notice, today = new Date()) {
+    const statusChanged = request.status !== nextStatus;
+    request.status = nextStatus;
+    request.notice = notice;
+    if (statusChanged) request.statusChangedAt = getLocalDate(today);
+    if (nextStatus === "Entregada" && !request.deliveredAt) request.deliveredAt = getLocalDate(today);
+    appendHistory(request, notice, today);
+    return request;
+  }
+
+  // Regla automática: una reposición "En revisión" con fotografía válida avanza
+  // sola a "En impresión" en cuanto Servicios Escolares confirma el pago.
+  // Devuelve el siguiente estado o null si no aplica ninguna regla.
+  function getAutomaticNextStatus(request) {
+    if (
+      request &&
+      request.type === "Reposición" &&
+      request.status === "En revisión" &&
+      resolvePaymentStatus(request) === "Pagado" &&
+      validateStatusTransition(request, "En impresión").ok
+    ) {
+      return "En impresión";
+    }
+    return null;
+  }
+
+  function parseLocalDate(value) {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value || ""));
+    return match ? new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3])) : null;
+  }
+
+  function daysBetween(fromDateText, today = new Date()) {
+    const from = parseLocalDate(fromDateText);
+    if (!from) return 0;
+    const date = toValidDate(today);
+    const todayMidnight = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+    return Math.max(0, Math.round((todayMidnight - from) / 86400000));
+  }
+
+  // Alertas del panel: solicitudes sin revisar o sin recoger por demasiados días.
+  function getOverdueRequests(requests, today = new Date()) {
+    return (Array.isArray(requests) ? requests : [])
+      .map((request) => {
+        if (!request) return null;
+        const since = request.statusChangedAt || request.createdAt;
+        const days = daysBetween(since, today);
+        if (request.status === "En revisión" && days > REVIEW_ALERT_DAYS) {
+          return { folio: request.folio, status: request.status, days, kind: "review" };
+        }
+        if (request.status === "Lista para recoger" && days > PICKUP_ALERT_DAYS) {
+          return { folio: request.folio, status: request.status, days, kind: "pickup" };
+        }
+        return null;
+      })
+      .filter(Boolean)
+      .sort((a, b) => b.days - a.days);
+  }
+
+  function getLocalDate(today = new Date()) {
+    const now = toValidDate(today);
     const year = now.getFullYear();
     const month = String(now.getMonth() + 1).padStart(2, "0");
     const day = String(now.getDate()).padStart(2, "0");
@@ -395,6 +525,16 @@
     isValidStudentName,
     getNextStatuses,
     validateStatusTransition,
+    REVIEW_ALERT_DAYS,
+    PICKUP_ALERT_DAYS,
+    generateFolio,
+    getPaymentReference,
+    isValidPaymentReference,
+    appendHistory,
+    applyStatusChange,
+    getAutomaticNextStatus,
+    daysBetween,
+    getOverdueRequests,
     validatePaymentTransition,
     getPaymentRefBase,
     formatPaymentRef,

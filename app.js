@@ -16,6 +16,14 @@ const {
   validateStatusTransition,
   validatePaymentTransition,
   formatPaymentRef,
+  REVIEW_ALERT_DAYS,
+  PICKUP_ALERT_DAYS,
+  generateFolio,
+  getPaymentReference,
+  appendHistory,
+  applyStatusChange,
+  getAutomaticNextStatus,
+  getOverdueRequests,
   isValidControlGeneration,
   getInvalidGenerationMessage,
   getAllowedSemestersForControl,
@@ -85,6 +93,18 @@ const DEFAULT_DATA = {
 function normalizeState(state) {
   state.requests.forEach((request) => {
     request.paymentStatus = resolvePaymentStatus(request);
+    // Solicitudes guardadas antes de la bandeja de avisos: se crea su primer
+    // registro con el aviso vigente para no perder información.
+    if (!Array.isArray(request.history) || request.history.length === 0) {
+      request.history = [
+        {
+          date: request.statusChangedAt || request.createdAt,
+          status: request.status,
+          paymentStatus: request.paymentStatus,
+          message: request.notice
+        }
+      ];
+    }
   });
   return state;
 }
@@ -544,6 +564,42 @@ function renderStudentPortal() {
     `
     : "";
 
+  // Bandeja de avisos: historial de cambios de todas las solicitudes del alumno.
+  const inboxEntries = myRequests
+    .flatMap((request) =>
+      (Array.isArray(request.history) ? request.history : []).map((entry, order) => ({
+        ...entry,
+        folio: request.folio,
+        order
+      }))
+    )
+    .sort((a, b) => String(b.date).localeCompare(String(a.date)) || b.order - a.order);
+
+  const inboxHtml = inboxEntries.length
+    ? `
+      <div class="card">
+        <h3 style="margin-top:0;">Bandeja de avisos</h3>
+        <p class="muted" style="margin-bottom:12px; font-size:0.85rem;">
+          Registro automático de cada cambio en tus trámites. Es una simulación dentro del portal: no se envía un correo real.
+        </p>
+        <ul style="list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:10px;">
+          ${inboxEntries
+            .map(
+              (entry) => `
+            <li style="border-bottom:1px solid var(--border); padding-bottom:8px;">
+              <div style="display:flex; justify-content:space-between; gap:8px; flex-wrap:wrap; font-size:0.82rem;">
+                <span class="muted">${escapeHtml(entry.date)} · Folio ${escapeHtml(entry.folio)}</span>
+                ${getStatusBadge(entry.status)}
+              </div>
+              <div style="margin-top:4px;">${escapeHtml(entry.message)}</div>
+            </li>`
+            )
+            .join("")}
+        </ul>
+      </div>
+    `
+    : "";
+
   const allowedTypes = getAllowedRequestTypes(student, appState.requests);
   const requestTypeOptionsHtml = allowedTypes
     .map((typeOption) => {
@@ -618,6 +674,8 @@ function renderStudentPortal() {
 
     ${credentialSectionHtml}
 
+    ${inboxHtml}
+
     ${requestFormHtml}
   `;
 
@@ -688,6 +746,7 @@ function handleReportPayment(studentControl, folio) {
 
   targetReq.paymentStatus = "Pago por verificar";
   targetReq.paymentRef = formatPaymentRef(targetReq.paymentRef, "Pago por verificar");
+  appendHistory(targetReq, "Reportaste tu pago. Servicios Escolares lo verificará.");
 
   const saved = saveState(appState, true);
   if (!saved) return;
@@ -711,17 +770,32 @@ function handleAdminPaymentDecision(idx, nextPaymentStatus) {
 
   targetReq.paymentStatus = nextPaymentStatus;
   targetReq.paymentRef = formatPaymentRef(targetReq.paymentRef, nextPaymentStatus);
-  targetReq.notice =
-    nextPaymentStatus === "Pagado"
-      ? "Servicios Escolares confirmó tu pago. Tu solicitud continúa en revisión."
-      : "Servicios Escolares no encontró tu pago. Verifica la referencia y vuelve a reportarlo.";
+
+  // Automatización: si ya se cumplen todas las condiciones (pago confirmado y
+  // fotografía válida), la solicitud avanza sola a "En impresión".
+  const automaticStatus = nextPaymentStatus === "Pagado" ? getAutomaticNextStatus(targetReq) : null;
+  if (automaticStatus) {
+    applyStatusChange(
+      targetReq,
+      automaticStatus,
+      "Servicios Escolares confirmó tu pago. Tu credencial pasó automáticamente a impresión."
+    );
+  } else {
+    targetReq.notice =
+      nextPaymentStatus === "Pagado"
+        ? "Servicios Escolares confirmó tu pago. Tu solicitud continúa en revisión."
+        : "Servicios Escolares no encontró tu pago. Verifica la referencia y vuelve a reportarlo.";
+    appendHistory(targetReq, targetReq.notice);
+  }
 
   const saved = saveState(appState, true);
   if (!saved) return;
 
   renderAdminPanel();
   showAppNotice(
-    nextPaymentStatus === "Pagado"
+    automaticStatus
+      ? `Pago confirmado para el folio ${targetReq.folio}. La solicitud avanzó automáticamente a «${automaticStatus}».`
+      : nextPaymentStatus === "Pagado"
       ? `Pago confirmado para el folio ${targetReq.folio}.`
       : `El pago del folio ${targetReq.folio} regresó a «Pago pendiente».`
   );
@@ -923,20 +997,15 @@ function handleNewRequest(event) {
   };
 
   const createRequestWithPhoto = (photoBase64) => {
-    const yearPrefix = `CF-${new Date().getFullYear()}-`;
-    let sequence = appState.requests.filter((request) => request.folio.startsWith(yearPrefix)).length + 1;
-    let folio = `${yearPrefix}${String(sequence).padStart(3, "0")}`;
-    while (appState.requests.some((request) => request.folio === folio)) {
-      sequence += 1;
-      folio = `${yearPrefix}${String(sequence).padStart(3, "0")}`;
-    }
-
+    // Automatización: folio consecutivo y referencia de pago derivada del folio.
+    const folio = generateFolio(appState.requests);
     const isFirstTime = type === "Primera vez";
     const paymentStatus = isFirstTime ? "Pagado" : "Pago pendiente";
     const paymentRef = isFirstTime
       ? "Trámite de primera vez (Sin cargo)"
-      : `REF-${Math.floor(100000 + Math.random() * 900000)} (Pago pendiente)`;
+      : `${getPaymentReference(folio)} (Pago pendiente)`;
 
+    const createdAt = getLocalDate();
     const newReq = {
       folio,
       studentControl,
@@ -946,9 +1015,12 @@ function handleNewRequest(event) {
       paymentRef,
       photoData: photoBase64,
       notice: "Solicitud registrada. Servicios Escolares revisará tu fotografía y datos.",
-      createdAt: getLocalDate(),
-      deliveredAt: null
+      createdAt,
+      statusChangedAt: createdAt,
+      deliveredAt: null,
+      history: []
     };
+    appendHistory(newReq, newReq.notice);
 
     appState.requests.push(newReq);
     saveState(appState);
@@ -1023,6 +1095,30 @@ function renderAdminPanel() {
   const reviewCount = appState.requests.filter((r) => r.status === "En revisión").length;
   const readyCount = appState.requests.filter((r) => r.status === "Lista para recoger").length;
   const deliveredCount = appState.requests.filter((r) => r.status === "Entregada").length;
+
+  // Automatización: al abrir el panel se calculan las solicitudes atrasadas.
+  const overdueRequests = getOverdueRequests(appState.requests);
+  const overdueByFolio = new Map(overdueRequests.map((item) => [item.folio, item]));
+  const overdueAlertHtml = overdueRequests.length
+    ? `
+      <div class="card" role="alert" style="border-left:4px solid var(--danger-text, #b91c1c);">
+        <h3 style="margin:0 0 6px;">Alertas automáticas · ${overdueRequests.length} solicitud(es) atrasada(s)</h3>
+        <p class="muted" style="margin:0 0 8px; font-size:0.85rem;">
+          Se marcan las solicitudes con más de ${REVIEW_ALERT_DAYS} días «En revisión» y las que llevan más de ${PICKUP_ALERT_DAYS} días «Lista para recoger».
+        </p>
+        <ul style="margin:0; padding-left:18px;">
+          ${overdueRequests
+            .map(
+              (item) =>
+                `<li><strong>${escapeHtml(item.folio)}</strong>: ${item.days} días ${
+                  item.kind === "review" ? "sin revisar" : "sin recoger"
+                } (${escapeHtml(item.status)})</li>`
+            )
+            .join("")}
+        </ul>
+      </div>
+    `
+    : "";
 
   const filteredRequests = appState.requests
     .map((req, originalIndex) => ({ req, originalIndex }))
@@ -1125,12 +1221,22 @@ function renderAdminPanel() {
                      <button type="button" class="btn btn-outline btn-reject-payment" data-index="${originalIndex}" style="padding:4px 8px; font-size:0.75rem;">
                        Pago no encontrado
                      </button>
-                   </div>`
+                   </div>
+                   ${
+                     req.status === "En revisión" && getSafePhotoData(req.photoData)
+                       ? `<div class="muted" style="font-size:0.72rem; margin-top:4px;">Al confirmar, avanza automáticamente a «En impresión».</div>`
+                       : ""
+                   }`
                 : ""
             }
           </td>
           <td style="padding:12px 8px;">
             ${getStatusBadge(req.status)}
+            ${
+              overdueByFolio.has(req.folio)
+                ? `<div style="margin-top:4px;"><span class="badge badge-danger">Atrasada · ${overdueByFolio.get(req.folio).days} días</span></div>`
+                : ""
+            }
             ${deliveredText}
           </td>
           <td style="padding:12px 8px;">
@@ -1181,6 +1287,8 @@ function renderAdminPanel() {
         <button type="button" class="btn btn-outline" id="btn-logout-admin">Cerrar sesión</button>
       </div>
     </div>
+
+    ${overdueAlertHtml}
 
     <div class="grid-3" style="grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));">
       <div class="card">
@@ -1323,12 +1431,7 @@ function renderAdminPanel() {
         }
       }
 
-      appState.requests[idx].status = nextStatus;
-      appState.requests[idx].notice = finalNotice;
-
-      if (nextStatus === "Entregada" && !appState.requests[idx].deliveredAt) {
-        appState.requests[idx].deliveredAt = getLocalDate();
-      }
+      applyStatusChange(appState.requests[idx], nextStatus, finalNotice);
 
       if (nextStatus !== "Rechazada") {
         delete adminRejectReasonDrafts[idx];
@@ -1386,10 +1489,11 @@ function renderAdminPanel() {
         return;
       }
       delete adminRejectReasonDrafts[idx];
-      appState.requests[idx].status = "Entregada";
-      appState.requests[idx].deliveredAt = getLocalDate();
-      appState.requests[idx].notice =
-        "Tu credencial ha sido entregada y el registro quedó asentado en Servicios Escolares.";
+      applyStatusChange(
+        appState.requests[idx],
+        "Entregada",
+        "Tu credencial ha sido entregada y el registro quedó asentado en Servicios Escolares."
+      );
 
       const saved = saveState(appState, true);
       if (!saved) return;

@@ -9,6 +9,8 @@ const {
   REQUEST_STATUSES,
   REQUEST_TYPES,
   SEMESTER_OPTIONS,
+  getNextStatuses,
+  validateStatusTransition,
   isValidControlGeneration,
   getAllowedSemestersForControl,
   isSemesterAllowedForControl,
@@ -969,10 +971,23 @@ function renderAdminPanel() {
       return matchesStatus && matchesQuery;
     });
 
-  const statusSelectOptions = (currentStatus) =>
-    REQUEST_STATUSES.map(
-      (st) => `<option value="${escapeHtml(st)}" ${currentStatus === st ? "selected" : ""}>${escapeHtml(st)}</option>`
-    ).join("");
+  // Solo se ofrecen el estado actual y los siguientes permitidos por el flujo.
+  // Si un siguiente estado aún no cumple sus condiciones (foto o pago), se
+  // muestra deshabilitado con el motivo, para que el personal sepa qué falta.
+  const BLOCKED_STATUS_LABELS = {
+    PHOTO_REQUIRED: "requiere fotografía",
+    PAYMENT_REQUIRED: "requiere pago confirmado"
+  };
+  const statusSelectOptions = (req) =>
+    [req.status, ...getNextStatuses(req.status)]
+      .map((st) => {
+        const check = validateStatusTransition(req, st);
+        const selectedAttr = req.status === st ? " selected" : "";
+        const disabledAttr = check.ok ? "" : " disabled";
+        const label = check.ok ? st : `${st} (${BLOCKED_STATUS_LABELS[check.code] || "no disponible"})`;
+        return `<option value="${escapeHtml(st)}"${selectedAttr}${disabledAttr}>${escapeHtml(label)}</option>`;
+      })
+      .join("");
 
   const filterSelectOptions = REQUEST_STATUSES.map(
     (st) => `<option value="${escapeHtml(st)}" ${adminStatusFilter === st ? "selected" : ""}>${escapeHtml(st)}</option>`
@@ -996,6 +1011,16 @@ function renderAdminPanel() {
         : `<div class="admin-photo-thumb" style="display:grid; place-items:center; font-size:0.7rem; color:var(--muted);">Sin foto</div>`;
 
       const paymentStatus = resolvePaymentStatus(req);
+      const isFinalStatus = getNextStatuses(req.status).length === 0;
+      const deliverCheck = validateStatusTransition(req, "Entregada");
+      const canDeliver = deliverCheck.ok && req.status !== "Entregada";
+      const deliverTitle = canDeliver
+        ? ""
+        : req.status === "Entregada"
+        ? "La credencial ya fue entregada."
+        : req.status === "Lista para recoger"
+        ? deliverCheck.message
+        : "Solo se puede entregar una solicitud en estado «Lista para recoger».";
       const isRejectedSelected = req.status === "Rechazada";
       const existingRejectReason =
         adminRejectReasonDrafts[originalIndex] !== undefined
@@ -1028,8 +1053,8 @@ function renderAdminPanel() {
           </td>
           <td style="padding:12px 8px;">
             <div style="display:flex; flex-direction:column; gap:6px; min-width:225px;">
-              <select class="admin-status-select" data-index="${originalIndex}" aria-label="Estado de la solicitud ${escapeHtml(req.folio)}">
-                ${statusSelectOptions(req.status)}
+              <select class="admin-status-select" data-index="${originalIndex}" aria-label="Estado de la solicitud ${escapeHtml(req.folio)}"${isFinalStatus ? ` disabled title="Estado final: no admite más cambios."` : ""}>
+                ${statusSelectOptions(req)}
               </select>
               <input
                 type="text"
@@ -1052,7 +1077,7 @@ function renderAdminPanel() {
                 <button type="button" class="btn btn-primary btn-save-req" data-index="${originalIndex}" style="padding:6px 10px; font-size:0.8rem;">
                   Guardar y notificar
                 </button>
-                <button type="button" class="btn btn-accent btn-deliver-req" data-index="${originalIndex}" style="padding:6px 10px; font-size:0.8rem;">
+                <button type="button" class="btn btn-accent btn-deliver-req" data-index="${originalIndex}" style="padding:6px 10px; font-size:0.8rem;"${canDeliver ? "" : ` disabled title="${escapeHtml(deliverTitle)}"`}>
                   Registrar entrega
                 </button>
               </div>
@@ -1196,11 +1221,9 @@ function renderAdminPanel() {
       }
 
       const nextStatus = statusSel.value;
-      if (nextStatus !== "Rechazada" && !getSafePhotoData(appState.requests[idx].photoData)) {
-        showAppNotice(
-          "No es posible aprobar ni avanzar el trámite: la fotografía del estudiante es un requisito obligatorio.",
-          true
-        );
+      const transition = validateStatusTransition(appState.requests[idx], nextStatus);
+      if (!transition.ok) {
+        showAppNotice(transition.message, true);
         return;
       }
 
@@ -1257,9 +1280,17 @@ function renderAdminPanel() {
     btn.addEventListener("click", () => {
       const idx = Number(btn.dataset.index);
       if (!Number.isInteger(idx) || !appState.requests[idx]) return;
-      if (!getSafePhotoData(appState.requests[idx].photoData)) {
+      const currentReq = appState.requests[idx];
+      if (currentReq.status === "Entregada") {
+        showAppNotice(`La credencial del folio ${currentReq.folio} ya fue entregada.`, true);
+        return;
+      }
+      const transition = validateStatusTransition(currentReq, "Entregada");
+      if (!transition.ok) {
         showAppNotice(
-          "No es posible entregar la credencial: la fotografía del estudiante es un requisito obligatorio.",
+          transition.code === "NOT_ALLOWED" || transition.code === "FINAL_STATUS"
+            ? `No es posible registrar la entrega: la solicitud está «${currentReq.status}». Solo se entregan solicitudes «Lista para recoger».`
+            : transition.message,
           true
         );
         return;

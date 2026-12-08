@@ -22,6 +22,17 @@
     "Rechazada"
   ]);
 
+  // Flujo de estados permitido (L3, L4, L5). Cada estado solo puede avanzar a
+  // los estados listados. "Entregada" y "Rechazada" son estados finales:
+  // después de ellos el alumno debe iniciar una solicitud nueva.
+  const STATUS_TRANSITIONS = Object.freeze({
+    "En revisión": Object.freeze(["En impresión", "Rechazada"]),
+    "En impresión": Object.freeze(["Lista para recoger", "Rechazada"]),
+    "Lista para recoger": Object.freeze(["Entregada"]),
+    "Entregada": Object.freeze([]),
+    "Rechazada": Object.freeze([])
+  });
+
   const REQUEST_TYPES = Object.freeze(["Primera vez", "Reposición"]);
 
   const PAYMENT_STATUSES = Object.freeze(["Pagado", "Pago pendiente"]);
@@ -103,6 +114,58 @@
     return refText.includes("verificado") || refText.includes("pagado") ? "Pagado" : "Pago pendiente";
   }
 
+  function getNextStatuses(currentStatus) {
+    return STATUS_TRANSITIONS[currentStatus] ? [...STATUS_TRANSITIONS[currentStatus]] : [];
+  }
+
+  // Indica si una solicitud puede pasar de su estado actual a nextStatus.
+  // Devuelve { ok, code, message } para que la interfaz explique el motivo.
+  // Guardar el mismo estado (solo actualizar el aviso) siempre es válido.
+  function validateStatusTransition(request, nextStatus) {
+    if (!request || typeof request !== "object" || !REQUEST_STATUSES.includes(request.status)) {
+      return { ok: false, code: "INVALID_REQUEST", message: "La solicitud tiene un estado desconocido." };
+    }
+    if (!REQUEST_STATUSES.includes(nextStatus)) {
+      return { ok: false, code: "INVALID_STATUS", message: "El estado seleccionado no es válido." };
+    }
+    if (request.status === nextStatus) {
+      return { ok: true, code: "SAME_STATUS", message: "" };
+    }
+    if (STATUS_TRANSITIONS[request.status].length === 0) {
+      return {
+        ok: false,
+        code: "FINAL_STATUS",
+        message: `La solicitud ya está «${request.status}» y no puede cambiar de estado.`
+      };
+    }
+    if (!STATUS_TRANSITIONS[request.status].includes(nextStatus)) {
+      return {
+        ok: false,
+        code: "NOT_ALLOWED",
+        message: `No se puede pasar de «${request.status}» a «${nextStatus}».`
+      };
+    }
+    if (nextStatus !== "Rechazada" && !getSafePhotoData(request.photoData)) {
+      return {
+        ok: false,
+        code: "PHOTO_REQUIRED",
+        message: "No es posible avanzar el trámite: la fotografía del estudiante es un requisito obligatorio."
+      };
+    }
+    if (
+      nextStatus === "En impresión" &&
+      request.type === "Reposición" &&
+      resolvePaymentStatus(request) !== "Pagado"
+    ) {
+      return {
+        ok: false,
+        code: "PAYMENT_REQUIRED",
+        message: "La reposición no puede pasar a impresión hasta que el pago esté confirmado."
+      };
+    }
+    return { ok: true, code: "OK", message: "" };
+  }
+
   function escapeHtml(value) {
     return String(value ?? "").replace(/[&<>"']/g, (character) => {
       const entities = {
@@ -164,9 +227,12 @@
     MIN_GENERATION_YY,
     MAX_GENERATION_YY,
     REQUEST_STATUSES,
+    STATUS_TRANSITIONS,
     REQUEST_TYPES,
     PAYMENT_STATUSES,
     SEMESTER_OPTIONS,
+    getNextStatuses,
+    validateStatusTransition,
     parseControlNumber,
     isValidControlGeneration,
     getAllowedSemestersForControl,

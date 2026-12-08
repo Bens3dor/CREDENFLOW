@@ -22,3 +22,46 @@ test("V2: app.js ya no contiene la clave en texto plano, solo su hash", async ()
   assert.equal(await sha256Hex("admin2026"), match[1]);
   assert.notEqual(await sha256Hex("Admin2026"), match[1]);
 });
+
+// V3: NIP del alumno
+const { isValidNip, getNipHash, isValidState, MAX_NIP_ATTEMPTS } = require("../core.js");
+
+test("V3: el NIP debe tener exactamente 4 dígitos", () => {
+  assert.equal(isValidNip("1234"), true);
+  assert.equal(isValidNip("123"), false);
+  assert.equal(isValidNip("12345"), false);
+  assert.equal(isValidNip("12a4"), false);
+  assert.equal(isValidNip(1234), false);
+  assert.equal(MAX_NIP_ATTEMPTS, 5);
+});
+
+test("V3: el mismo NIP produce hashes distintos para alumnos distintos", async () => {
+  const a = await getNipHash("22660101", "1234");
+  const b = await getNipHash("22660145", "1234");
+  assert.match(a, /^[0-9a-f]{64}$/);
+  assert.notEqual(a, b);
+  assert.equal(await getNipHash("22660101", "1234"), a, "es determinista");
+  assert.notEqual(await getNipHash("22660101", "4321"), a);
+});
+
+test("V3: los alumnos de ejemplo usan el NIP documentado 1234", async () => {
+  const source = fs.readFileSync(path.join(__dirname, "..", "app.js"), "utf8");
+  const pairs = [...source.matchAll(/control: "(\d{8})",[\s\S]*?nipHash: "([0-9a-f]{64})"/g)];
+  assert.equal(pairs.length, 3);
+  for (const [, control, hash] of pairs) {
+    assert.equal(await getNipHash(control, "1234"), hash, control);
+  }
+});
+
+test("V3: isValidState acepta nipHash ausente (datos anteriores) y rechaza valores inválidos", () => {
+  const student = {
+    control: "22660101",
+    name: "Ana Sofía Mendoza Cruz",
+    email: "l22660101@matehuala.tecnm.mx",
+    career: "Ing. en Sistemas Computacionales",
+    semester: "5.º semestre"
+  };
+  assert.equal(isValidState({ students: [student], requests: [] }), true);
+  assert.equal(isValidState({ students: [{ ...student, nipHash: "1234" }], requests: [] }), false);
+  assert.equal(isValidState({ students: [{ ...student, nipHash: "a".repeat(64) }], requests: [] }), true);
+});

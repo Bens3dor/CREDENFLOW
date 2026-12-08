@@ -45,7 +45,10 @@ const {
   PHOTO_OUTPUT_HEIGHT,
   PHOTO_OUTPUT_QUALITY,
   getCoverCrop,
-  sha256Hex
+  sha256Hex,
+  MAX_NIP_ATTEMPTS,
+  isValidNip,
+  getNipHash
 } = window.CredenFlowCore;
 
 // Siluetas genéricas para los datos de ejemplo (no son fotografías de personas reales).
@@ -61,21 +64,24 @@ const DEFAULT_DATA = {
       name: "Ana Sofía Mendoza Cruz",
       career: "Ing. en Sistemas Computacionales",
       semester: "5.º semestre",
-      email: "l22660101@matehuala.tecnm.mx"
+      email: "l22660101@matehuala.tecnm.mx",
+      nipHash: "7009cf8a0b76dcad5a697c2f834363c12ded531e18ef362bb22fb422cdee5ca9" // NIP de ejemplo 1234
     },
     {
       control: "22660145",
       name: "Carlos Eduardo Ramírez Torres",
       career: "Ing. Industrial",
       semester: "3.er semestre",
-      email: "l22660145@matehuala.tecnm.mx"
+      email: "l22660145@matehuala.tecnm.mx",
+      nipHash: "6f9ae944bf6793a571bbee3f4f1d30009f492b8f9ac0ed8bc8979469badbf481" // NIP de ejemplo 1234
     },
     {
       control: "23660089",
       name: "Valeria Hernández López",
       career: "Ing. en Gestión Empresarial",
       semester: "7.º semestre",
-      email: "l23660089@matehuala.tecnm.mx"
+      email: "l23660089@matehuala.tecnm.mx",
+      nipHash: "1d01fdb1ecc92351945335825a8803bbd3963334be1e5202310cd72b463b31b4" // NIP de ejemplo 1234
     }
   ],
   requests: [
@@ -427,7 +433,7 @@ function renderStudentPortal() {
           <button type="submit" class="btn btn-primary">Continuar</button>
         </form>
         <p class="muted" style="margin-top:14px; font-size:0.82rem;">
-          Cuentas de ejemplo registradas: <strong>22660101</strong>, <strong>22660145</strong>, <strong>23660089</strong> (o ingresa un número nuevo para registrarte).
+          Cuentas de ejemplo registradas: <strong>22660101</strong>, <strong>22660145</strong>, <strong>23660089</strong>, con NIP de ejemplo <strong>1234</strong> (o ingresa un número nuevo para registrarte).
         </p>
       </div>
     `;
@@ -451,8 +457,7 @@ function renderStudentPortal() {
       pendingControlLookup = ctrl;
 
       if (existing) {
-        activeStudentControl = existing.control;
-        renderStudentPortal();
+        renderStudentNipForm(existing);
       } else {
         renderStudentRegistrationForm(ctrl);
       }
@@ -833,6 +838,101 @@ function handleAdminPaymentDecision(idx, nextPaymentStatus) {
   );
 }
 
+// V3: antes de abrir el expediente se pide el NIP del alumno. Tras
+// MAX_NIP_ATTEMPTS intentos fallidos se bloquea el acceso hasta recargar la
+// página (es un freno básico, no una protección real; ver README).
+const failedNipAttempts = {};
+
+function renderStudentNipForm(student) {
+  const container = document.getElementById("student-content");
+  const needsNewNip = !student.nipHash;
+  const isLocked = (failedNipAttempts[student.control] || 0) >= MAX_NIP_ATTEMPTS;
+
+  container.innerHTML = `
+    <div class="card" style="max-width:560px; margin:0 auto;">
+      <span class="pill">Acceso Estudiantil</span>
+      <h2 style="margin:10px 0 6px;">${needsNewNip ? "Crea tu NIP" : "Ingresa tu NIP"}</h2>
+      <p class="muted" style="margin-bottom:18px;">
+        ${
+          needsNewNip
+            ? `Tu registro (${escapeHtml(student.control)}) es anterior al uso de NIP. Crea un NIP de 4 dígitos para proteger tu expediente.`
+            : `Número de control <strong>${escapeHtml(student.control)}</strong>. Escribe tu NIP de 4 dígitos.`
+        }
+      </p>
+      <form id="student-nip-form" class="stack-lg" style="gap:12px;">
+        <input type="password" id="student-nip-input" inputmode="numeric" maxlength="4" pattern="[0-9]{4}"
+          autocomplete="${needsNewNip ? "new-password" : "current-password"}"
+          aria-label="NIP de 4 dígitos" placeholder="NIP de 4 dígitos" required ${isLocked ? "disabled" : ""} />
+        ${
+          needsNewNip
+            ? `<input type="password" id="student-nip-confirm" inputmode="numeric" maxlength="4" pattern="[0-9]{4}"
+                 autocomplete="new-password" aria-label="Confirma tu NIP" placeholder="Confirma tu NIP" required />`
+            : ""
+        }
+        <div class="action-row" style="margin-top:0;">
+          <button type="submit" class="btn btn-primary" ${isLocked ? "disabled" : ""}>${needsNewNip ? "Guardar NIP y entrar" : "Entrar"}</button>
+          <button type="button" class="btn btn-outline" id="cancel-nip-btn">Volver</button>
+        </div>
+      </form>
+    </div>
+  `;
+
+  if (isLocked) {
+    showAppNotice("Demasiados intentos con NIP incorrecto. Recarga la página o acude a Servicios Escolares.", true);
+  } else {
+    document.getElementById("student-nip-input").focus();
+  }
+
+  document.getElementById("cancel-nip-btn").addEventListener("click", () => {
+    activeStudentControl = null;
+    showAppNotice("");
+    renderStudentPortal();
+  });
+
+  document.getElementById("student-nip-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if ((failedNipAttempts[student.control] || 0) >= MAX_NIP_ATTEMPTS) return;
+
+    const nip = document.getElementById("student-nip-input").value.trim();
+    if (!isValidNip(nip)) {
+      showAppNotice("El NIP debe tener exactamente 4 dígitos.", true);
+      return;
+    }
+    if (needsNewNip && nip !== document.getElementById("student-nip-confirm").value.trim()) {
+      showAppNotice("Los NIP no coinciden.", true);
+      return;
+    }
+
+    let nipHash = "";
+    try {
+      nipHash = await getNipHash(student.control, nip);
+    } catch (error) {
+      console.error("CredenFlow: no fue posible verificar el NIP.", error);
+      showAppNotice("Este navegador no permite verificar el NIP. Abre el sitio desde GitHub Pages (https).", true);
+      return;
+    }
+
+    if (needsNewNip) {
+      student.nipHash = nipHash;
+      if (!saveState(appState, true)) return;
+    } else if (nipHash !== student.nipHash) {
+      failedNipAttempts[student.control] = (failedNipAttempts[student.control] || 0) + 1;
+      const remaining = MAX_NIP_ATTEMPTS - failedNipAttempts[student.control];
+      if (remaining <= 0) {
+        renderStudentNipForm(student);
+      } else {
+        showAppNotice(`NIP incorrecto. Te quedan ${remaining} intento(s).`, true);
+      }
+      return;
+    }
+
+    delete failedNipAttempts[student.control];
+    showAppNotice("");
+    activeStudentControl = student.control;
+    renderStudentPortal();
+  });
+}
+
 function renderStudentRegistrationForm(controlNumber) {
   if (!isValidControlGeneration(controlNumber)) {
     activeStudentControl = null;
@@ -897,6 +997,17 @@ function renderStudentRegistrationForm(controlNumber) {
             </select>
           </div>
         </div>
+        <div class="grid-2">
+          <div style="display:flex; flex-direction:column; gap:6px;">
+            <label for="reg-nip"><strong>NIP de 4 dígitos</strong></label>
+            <input type="password" id="reg-nip" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" autocomplete="new-password" required />
+            <span class="muted">Lo pediremos cada vez que consultes tu expediente.</span>
+          </div>
+          <div style="display:flex; flex-direction:column; gap:6px;">
+            <label for="reg-nip-confirm"><strong>Confirma tu NIP</strong></label>
+            <input type="password" id="reg-nip-confirm" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" autocomplete="new-password" required />
+          </div>
+        </div>
         <div class="action-row">
           <button type="submit" class="btn btn-primary">Guardar registro y continuar</button>
           <button type="button" class="btn btn-outline" id="cancel-reg-btn">Volver</button>
@@ -905,7 +1016,7 @@ function renderStudentRegistrationForm(controlNumber) {
     </div>
   `;
 
-  document.getElementById("register-student-form").addEventListener("submit", (e) => {
+  document.getElementById("register-student-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     if (!isValidControlGeneration(controlNumber)) {
       showAppNotice(getInvalidGenerationMessage(), true);
@@ -956,6 +1067,27 @@ function renderStudentRegistrationForm(controlNumber) {
       showAppNotice("Este número de control ya está registrado. Regresa e ingresa con él.", true);
       return;
     }
+
+    const nip = document.getElementById("reg-nip").value.trim();
+    if (!isValidNip(nip)) {
+      showAppNotice("El NIP debe tener exactamente 4 dígitos.", true);
+      document.getElementById("reg-nip").focus();
+      return;
+    }
+    if (nip !== document.getElementById("reg-nip-confirm").value.trim()) {
+      showAppNotice("Los NIP no coinciden.", true);
+      document.getElementById("reg-nip-confirm").focus();
+      return;
+    }
+    try {
+      newStudent.nipHash = await getNipHash(controlNumber, nip);
+    } catch (error) {
+      console.error("CredenFlow: no fue posible proteger el NIP.", error);
+      showAppNotice("Este navegador no permite proteger el NIP. Abre el sitio desde GitHub Pages (https).", true);
+      return;
+    }
+    // Revisión repetida tras la espera del hash, por si se envió dos veces.
+    if (appState.students.some((student) => student.control === controlNumber)) return;
 
     appState.students.push(newStudent);
     saveState(appState);

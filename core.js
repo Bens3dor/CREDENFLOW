@@ -380,6 +380,22 @@
     return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
   }
 
+  // V3: NIP de 4 dígitos del alumno. Se guarda solo su hash, combinado con el
+  // número de control para que dos alumnos con el mismo NIP tengan hashes
+  // distintos. Con 10,000 combinaciones posibles NO resiste un ataque de
+  // fuerza bruta; solo evita que baste conocer un número de control ajeno.
+  const NIP_PATTERN = /^\d{4}$/;
+  const HASH_PATTERN = /^[0-9a-f]{64}$/;
+  const MAX_NIP_ATTEMPTS = 5;
+
+  function isValidNip(nip) {
+    return typeof nip === "string" && NIP_PATTERN.test(nip);
+  }
+
+  function getNipHash(controlNumber, nip) {
+    return sha256Hex(`credenflow-nip:${controlNumber}:${nip}`);
+  }
+
   function getSafePhotoData(photoData) {
     return typeof photoData === "string" && PHOTO_DATA_PATTERN.test(photoData) ? photoData : "";
   }
@@ -548,7 +564,8 @@
         student.name.length <= MAX_NAME_LENGTH &&
         isValidInstitutionalEmail(student.email, student.control) &&
         CAREER_OPTIONS.includes(student.career) &&
-        SEMESTER_OPTIONS.includes(student.semester)
+        SEMESTER_OPTIONS.includes(student.semester) &&
+        (student.nipHash === undefined || (typeof student.nipHash === "string" && HASH_PATTERN.test(student.nipHash)))
     );
   }
 
@@ -661,6 +678,9 @@
     PHOTO_OUTPUT_HEIGHT,
     PHOTO_OUTPUT_QUALITY,
     getCoverCrop,
-    sha256Hex
+    sha256Hex,
+    MAX_NIP_ATTEMPTS,
+    isValidNip,
+    getNipHash
   });
 });

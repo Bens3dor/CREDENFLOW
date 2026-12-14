@@ -54,13 +54,16 @@ Todas se ejecutan **dentro del navegador**, sin servidor:
 | Referencia de pago | Se deriva del folio con un dígito verificador (algoritmo de Luhn). Ejemplo: `CF-2026-002` → `REF-2026002-2`. Detecta errores de captura de un dígito. |
 | Avance automático | Cuando Servicios Escolares confirma el pago de una reposición «En revisión» con fotografía válida, la solicitud pasa sola a «En impresión» y se avisa al alumno. |
 | Alertas de atraso | Al abrir el panel se marcan las solicitudes con más de 3 días «En revisión» y las que llevan más de 10 días «Lista para recoger». |
-| Bandeja de avisos | Cada cambio de estado o de pago queda registrado con fecha en la bandeja del alumno. **Es una simulación dentro del portal: no se envía ningún correo real.** La «vista previa del correo» también es solo una vista previa. |
+| Bandeja de avisos | Cada cambio de estado o de pago queda registrado con fecha en la bandeja del alumno, dentro del portal. |
+| Aviso por correo | Después de guardar un cambio o registrar una entrega, el panel ofrece **«Enviar este aviso por correo»**: abre el programa de correo de Servicios Escolares con el mensaje listo para el correo institucional del alumno. **Una persona presiona «Enviar»**: no es un envío automático desde un servidor. |
+| Lote de impresión | Junta todas las credenciales «En impresión» en una hoja (2 por fila) para imprimirlas juntas, y con un clic las marca «Lista para recoger» y avisa a cada alumno. Respeta el flujo de estados. La impresión física la sigue haciendo una persona. |
+| Tiempo del trámite | El panel calcula los días desde la solicitud hasta «Lista para recoger» y hasta «Entregada» (promedio y máximo), para medir el «después» contra el «antes» de 2 a 4 meses. Solo cuenta las solicitudes registradas completas en ese navegador; no usa los datos de ejemplo. |
 | Validaciones | Valida el número de control, la generación y el semestre según la fecha actual, el correo `l<control>@matehuala.tecnm.mx`, el nombre (solo letras) y el NIP. |
 | Foto optimizada | Antes de guardarla, la recorta al centro y la reduce a 300×380 px en JPEG, para que quepan muchas solicitudes en el almacenamiento del navegador. |
 
 ## Pruebas
 
-Las reglas del sistema están en `core.js`, como funciones puras que también se pueden ejecutar en Node.js. Hay **80 pruebas automatizadas** con `node:test`, que viene incluido en Node.js, así que no hay dependencias que instalar:
+Las reglas del sistema están en `core.js`, como funciones puras que también se pueden ejecutar en Node.js. Hay **97 pruebas automatizadas** con `node:test`, que viene incluido en Node.js, así que no hay dependencias que instalar:
 
 | Archivo | Qué prueba | Pruebas |
 | --- | --- | --- |
@@ -74,7 +77,11 @@ Las reglas del sistema están en `core.js`, como funciones puras que también se
 | `tests/state.test.js` | Validación de los datos guardados en el navegador | 6 |
 | `tests/sample-data.test.js` | Coherencia de los datos de ejemplo de `app.js` | 4 |
 | `tests/photo.test.js` | Recorte de la fotografía | 5 |
-| `tests/hash.test.js` | Hash de la clave del panel y del NIP | 6 |
+| `tests/hash.test.js` | Hash del NIP, reglas de la clave del panel y que no esté publicada | 8 |
+| `tests/business-rules.test.js` | RN-03 solicitud única activa y RN-05 credencial digital | 5 |
+| `tests/process-time.test.js` | Métrica del tiempo del trámite | 4 |
+| `tests/print-batch.test.js` | Lote de impresión | 3 |
+| `tests/notice-email.test.js` | Aviso por correo (`mailto:`) | 3 |
 
 ### Ejecutarlas
 
@@ -86,7 +93,7 @@ Las reglas del sistema están en `core.js`, como funciones puras que también se
   También funciona `node --test`.
 - **Sin instalar Node.js, con el que trae VS Code** (PowerShell, desde la carpeta del proyecto):
   ```powershell
-  $env:ELECTRON_RUN_AS_NODE=1; & "$env:LOCALAPPDATA\Programs\Microsoft VS Code\Code.exe" --test tests/core.test.js tests/status-flow.test.js tests/generation.test.js tests/request-type.test.js tests/registration.test.js tests/payment.test.js tests/automation.test.js tests/state.test.js tests/sample-data.test.js tests/photo.test.js tests/hash.test.js
+  $env:ELECTRON_RUN_AS_NODE=1; & "$env:LOCALAPPDATA\Programs\Microsoft VS Code\Code.exe" --test (Get-ChildItem tests\*.test.js).FullName
   ```
   Al terminar, cierra esa terminal o ejecuta `Remove-Item Env:ELECTRON_RUN_AS_NODE`.
 
@@ -98,7 +105,8 @@ Este proyecto es un **prototipo**, no un sistema institucional listo para produc
 
 - **Los datos viven en el `localStorage` de cada navegador.** No se comparten entre computadoras ni entre personas: lo que un alumno registra en su teléfono no lo ve Servicios Escolares en otra computadora. Para eso se necesitaría un servidor con base de datos.
 - **La clave del panel y el NIP no son seguridad real.** Se guarda su hash SHA-256 para no tener la clave en texto plano, pero todo el código es visible y la verificación ocurre en el navegador. Cualquiera puede saltarla desde la consola o probar las 10,000 combinaciones de un NIP. El bloqueo tras 5 intentos fallidos se reinicia al recargar la página. Un sistema real necesita autenticación en un servidor (por ejemplo, la cuenta institucional).
-- **No se envían correos.** La bandeja de avisos y la vista previa del correo son simulaciones.
+- **El correo no se envía solo.** El panel prepara el mensaje (`mailto:`) y una persona lo envía desde su correo. Un envío automático necesita un servidor de correo.
+- **Lo que pide el alumno no llega a la computadora de Servicios Escolares.** Por lo mismo (datos en cada navegador), el paso del trámite entre alumno, caja y departamento solo se puede demostrar en un mismo navegador. Para automatizar ese paso de verdad se necesita una base de datos compartida (por ejemplo, un servidor del Tec o un servicio en la nube) con autenticación institucional.
 - **No hay pago en línea.** La confirmación del pago la hace una persona de Servicios Escolares contra su comprobante.
 - **Los datos no están cifrados** en el navegador.
 - La credencial descargable y su código son de demostración; no tienen validez oficial.
@@ -134,3 +142,16 @@ Cada corrección está en su propio commit; el detalle del problema, el cambio y
 | V2 | La clave del panel se guarda como hash, con su limitación documentada. |
 | V3 | NIP del alumno, con su limitación documentada. |
 | L9 | Las pruebas y el workflow de GitHub Actions ahora sí están en el repositorio. |
+
+### Revisión entre pares del 10 de diciembre de 2026
+
+Se trabajó en la rama `correcciones-revision-10dic`, un commit por observación, y se unió a `main` con un merge.
+
+| Observación | Corrección |
+| --- | --- |
+| RN-03 y RN-05 sin prueba automatizada | Reglas movidas a `core.js` (`hasActiveRequest`, `canDownloadCredential`) con 5 pruebas. |
+| Falta el tiempo del trámite antes y después | El panel mide los días de solicitud a lista y a entrega. |
+| Imprimir sigue siendo el cuello de botella | Lote de impresión: hoja con todas las credenciales y cambio de estado en grupo. |
+| Los avisos no salen del sistema | Aviso por correo con `mailto:` desde el panel. |
+| Clave del panel publicada en el README | Ya no hay clave fija: se crea en cada navegador la primera vez. |
+| Datos solo en el navegador | Sigue como limitación documentada (requiere servidor). |

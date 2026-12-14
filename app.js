@@ -1,8 +1,9 @@
 const STORAGE_KEY = "credenflow_portal_v2";
-// V2: solo se guarda el hash SHA-256 de la clave de demostración, no la clave.
-// No es seguridad real (ver README): en un sitio estático todo el código es
-// visible y la validación ocurre en el navegador.
-const ADMIN_PASSCODE_SHA256 = "6051fc84a7a0d74c225fb18a496b09952da5642e60723ecae543298edd7d82d6";
+// V2 y revisión del 10 dic: ya no hay una clave fija publicada. La primera vez
+// que se abre el panel en un navegador se crea la clave y solo se guarda su
+// hash SHA-256 en ese navegador. No es seguridad real (ver README): en un
+// sitio estático todo el código es visible y la validación ocurre aquí.
+const ADMIN_HASH_STORAGE_KEY = "credenflow_admin_hash_v1";
 const MAX_PHOTO_SIZE_BYTES = 1024 * 1024;
 const REPLACEMENT_FEE_MXN = 150;
 const {
@@ -52,6 +53,9 @@ const {
   PHOTO_OUTPUT_QUALITY,
   getCoverCrop,
   sha256Hex,
+  MIN_ADMIN_PASSCODE_LENGTH,
+  isValidAdminPasscode,
+  isValidHash,
   MAX_NIP_ATTEMPTS,
   isValidNip,
   getNipHash
@@ -1266,7 +1270,32 @@ function renderAdminPanel() {
   const container = document.getElementById("admin-content");
 
   if (!isAdminAuthenticated) {
-    container.innerHTML = `
+    let storedAdminHash = "";
+    try {
+      storedAdminHash = localStorage.getItem(ADMIN_HASH_STORAGE_KEY) || "";
+    } catch (error) {
+      console.error("CredenFlow: no fue posible leer la clave del panel.", error);
+    }
+    const needsSetup = !isValidHash(storedAdminHash);
+
+    container.innerHTML = needsSetup
+      ? `
+      <div class="card" style="max-width:480px; margin:0 auto;">
+        <span class="pill">Servicios Escolares</span>
+        <h2 style="margin:10px 0 6px;">Crear la clave del panel</h2>
+        <p class="muted" style="margin-bottom:16px;">
+          Es la primera vez que se abre el panel en este navegador. Crea una clave de al menos
+          ${MIN_ADMIN_PASSCODE_LENGTH} caracteres con letras y números. Solo se guarda en este navegador;
+          no es un sistema de autenticación seguro.
+        </p>
+        <form id="admin-setup-form" class="stack-lg" style="gap:12px;">
+          <input type="password" id="admin-new-pass" aria-label="Nueva clave del panel" placeholder="Nueva clave" autocomplete="new-password" required />
+          <input type="password" id="admin-new-pass-confirm" aria-label="Confirmar clave del panel" placeholder="Confirmar clave" autocomplete="new-password" required />
+          <button type="submit" class="btn btn-primary">Crear clave y entrar</button>
+        </form>
+      </div>
+    `
+      : `
       <div class="card" style="max-width:480px; margin:0 auto;">
         <span class="pill">Servicios Escolares</span>
         <h2 style="margin:10px 0 6px;">Acceso Administrativo</h2>
@@ -1277,8 +1306,9 @@ function renderAdminPanel() {
           <input
             type="password"
             id="admin-pass-input"
-            aria-label="Clave administrativa de demostración"
-            placeholder="Clave administrativa de demostración"
+            aria-label="Clave del panel"
+            placeholder="Clave del panel"
+            autocomplete="current-password"
             required
           />
           <button type="submit" class="btn btn-primary">Ingresar al panel</button>
@@ -1286,23 +1316,59 @@ function renderAdminPanel() {
       </div>
     `;
 
-    document.getElementById("admin-login-form").addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const pass = document.getElementById("admin-pass-input").value.trim();
-      let passHash = "";
+    const hashOrWarn = async (text) => {
       try {
-        passHash = await sha256Hex(pass);
+        return await sha256Hex(text);
       } catch (error) {
         console.error("CredenFlow: no fue posible verificar la clave.", error);
         showAppNotice("Este navegador no permite verificar la clave. Abre el sitio desde GitHub Pages (https).", true);
-        return;
+        return "";
       }
-      if (passHash === ADMIN_PASSCODE_SHA256) {
+    };
+
+    if (needsSetup) {
+      document.getElementById("admin-setup-form").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const pass = document.getElementById("admin-new-pass").value;
+        const confirmPass = document.getElementById("admin-new-pass-confirm").value;
+        if (!isValidAdminPasscode(pass)) {
+          showAppNotice(
+            `La clave debe tener al menos ${MIN_ADMIN_PASSCODE_LENGTH} caracteres, con letras y números, sin espacios al inicio o al final.`,
+            true
+          );
+          return;
+        }
+        if (pass !== confirmPass) {
+          showAppNotice("Las dos claves no coinciden.", true);
+          return;
+        }
+        const passHash = await hashOrWarn(pass);
+        if (!passHash) return;
+        try {
+          localStorage.setItem(ADMIN_HASH_STORAGE_KEY, passHash);
+        } catch (error) {
+          console.error("CredenFlow: no fue posible guardar la clave del panel.", error);
+          showAppNotice("No se pudo guardar la clave en este navegador.", true);
+          return;
+        }
+        showAppNotice("Clave creada. Guárdala: se pedirá cada vez que entres al panel en este navegador.");
+        isAdminAuthenticated = true;
+        renderAdminPanel();
+      });
+      return;
+    }
+
+    document.getElementById("admin-login-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const pass = document.getElementById("admin-pass-input").value;
+      const passHash = await hashOrWarn(pass);
+      if (!passHash) return;
+      if (passHash === storedAdminHash) {
         showAppNotice("");
         isAdminAuthenticated = true;
         renderAdminPanel();
       } else {
-        showAppNotice("Clave incorrecta. La clave de demostración está indicada en el README.", true);
+        showAppNotice("Clave incorrecta.", true);
       }
     });
     return;

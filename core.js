@@ -388,6 +388,25 @@
   const HASH_PATTERN = /^[0-9a-f]{64}$/;
   const MAX_NIP_ATTEMPTS = 5;
 
+  // Clave del panel: ya no hay una clave fija publicada. La primera vez que
+  // se abre el panel en un navegador, Servicios Escolares crea la suya.
+  const MIN_ADMIN_PASSCODE_LENGTH = 8;
+
+  function isValidAdminPasscode(passcode) {
+    return (
+      typeof passcode === "string" &&
+      passcode.length >= MIN_ADMIN_PASSCODE_LENGTH &&
+      passcode.length <= 64 &&
+      /[A-Za-zÁÉÍÓÚÜÑáéíóúüñ]/.test(passcode) &&
+      /\d/.test(passcode) &&
+      passcode.trim() === passcode
+    );
+  }
+
+  function isValidHash(value) {
+    return typeof value === "string" && HASH_PATTERN.test(value);
+  }
+
   function isValidNip(nip) {
     return typeof nip === "string" && NIP_PATTERN.test(nip);
   }
@@ -803,6 +822,9 @@
     getCoverCrop,
     sha256Hex,
     MAX_NIP_ATTEMPTS,
+    MIN_ADMIN_PASSCODE_LENGTH,
+    isValidAdminPasscode,
+    isValidHash,
     isValidNip,
     getNipHash
   });

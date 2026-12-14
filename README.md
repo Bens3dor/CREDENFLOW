@@ -20,9 +20,9 @@ Para registrarte como alumno nuevo, escribe un número de control de 8 dígitos 
 
 ### Panel de Servicios Escolares
 
-- Clave de demostración: `admin2026`.
-- La clave se publica aquí a propósito, para que el docente pueda evaluar el panel sin pedirla. El código solo guarda su hash SHA-256 (ver [Limitaciones](#alcance-y-limitaciones)).
-- El botón **Restablecer datos iniciales** recupera los registros de ejemplo.
+- **No hay una clave publicada.** La primera vez que abres el panel en un navegador, el sistema te pide **crear la clave** (mínimo 8 caracteres, con letras y números). Solo se guarda su hash SHA-256 y solo en ese navegador; después se pide esa clave para entrar.
+- Si olvidas la clave, borra los datos del sitio en el navegador (eso también borra las solicitudes guardadas ahí).
+- El botón **Restablecer datos iniciales** recupera los registros de ejemplo (no cambia la clave).
 
 Todos los datos de ejemplo son ficticios. Las fotos de ejemplo son siluetas genéricas. No uses datos personales ni fotografías reales en la versión pública.
 

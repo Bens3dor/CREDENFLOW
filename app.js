@@ -1,8 +1,9 @@
 const STORAGE_KEY = "credenflow_portal_v2";
-// V2: solo se guarda el hash SHA-256 de la clave de demostración, no la clave.
-// No es seguridad real (ver README): en un sitio estático todo el código es
-// visible y la validación ocurre en el navegador.
-const ADMIN_PASSCODE_SHA256 = "6051fc84a7a0d74c225fb18a496b09952da5642e60723ecae543298edd7d82d6";
+// V2 y revisión del 10 dic: ya no hay una clave fija publicada. La primera vez
+// que se abre el panel en un navegador se crea la clave y solo se guarda su
+// hash SHA-256 en ese navegador. No es seguridad real (ver README): en un
+// sitio estático todo el código es visible y la validación ocurre aquí.
+const ADMIN_HASH_STORAGE_KEY = "credenflow_admin_hash_v1";
 const MAX_PHOTO_SIZE_BYTES = 1024 * 1024;
 const REPLACEMENT_FEE_MXN = 150;
 const {
@@ -28,6 +29,12 @@ const {
   applyStatusChange,
   getAutomaticNextStatus,
   getOverdueRequests,
+  hasActiveRequest,
+  canDownloadCredential,
+  getProcessTimeStats,
+  getPrintBatch,
+  applyBatchStatus,
+  buildNoticeMailto,
   isValidControlGeneration,
   getInvalidGenerationMessage,
   getAllowedSemestersForControl,
@@ -46,6 +53,9 @@ const {
   PHOTO_OUTPUT_QUALITY,
   getCoverCrop,
   sha256Hex,
+  MIN_ADMIN_PASSCODE_LENGTH,
+  isValidAdminPasscode,
+  isValidHash,
   MAX_NIP_ATTEMPTS,
   isValidNip,
   getNipHash
@@ -260,7 +270,19 @@ document.addEventListener("keydown", (event) => {
   }
 });
 
-function openEmailPreview(student, request, cardImageUrl) {
+// fromAdmin: el panel de Servicios Escolares además ofrece enviar el aviso
+// por correo real (enlace mailto: que abre el programa de correo).
+function openEmailPreview(student, request, cardImageUrl, fromAdmin = false) {
+  const mailtoUrl = fromAdmin ? buildNoticeMailto(student, request) : "";
+  const sendHtml = mailtoUrl
+    ? `<div style="margin-top:14px; display:flex; flex-direction:column; gap:6px;">
+         <a class="btn btn-primary" href="${escapeHtml(mailtoUrl)}" style="text-align:center;">Enviar este aviso por correo</a>
+         <span class="muted" style="font-size:0.78rem;">Abre tu programa de correo con el mensaje listo para ${escapeHtml(student.email)}. La credencial adjunta se agrega a mano si se desea.</span>
+       </div>`
+    : fromAdmin
+    ? `<p class="muted" style="font-size:0.8rem; margin-top:12px;">No se puede enviar por correo: el alumno no tiene un correo institucional válido.</p>`
+    : `<p class="muted" style="font-size:0.8rem; margin-top:12px;">Vista previa: el aviso por correo lo envía Servicios Escolares.</p>`;
+
   const attachmentHtml = cardImageUrl
     ? `<div style="margin-top:12px;">
          <div style="font-size:0.82rem; font-weight:600; margin-bottom:6px;">Adjunto: Credencial_${escapeHtml(student.control)}.png</div>
@@ -278,6 +300,7 @@ function openEmailPreview(student, request, cardImageUrl) {
     <p>${escapeHtml(request.notice)}</p>
     <p style="margin-bottom:0;"><strong>Folio:</strong> ${escapeHtml(request.folio)} · <strong>Trámite:</strong> ${escapeHtml(request.type)}</p>
     ${attachmentHtml}
+    ${sendHtml}
   `;
 
   previousFocusElement = document.activeElement;
@@ -474,12 +497,9 @@ function renderStudentPortal() {
 
   const myRequests = appState.requests.filter((r) => r.studentControl === student.control);
   const latestReq = myRequests[myRequests.length - 1];
-  const hasPendingRequest = myRequests.some((request) =>
-    ["En revisión", "En impresión", "Lista para recoger"].includes(request.status)
-  );
+  const hasPendingRequest = hasActiveRequest(student.control, appState.requests);
 
-  const canSeeCard =
-    latestReq && (latestReq.status === "Lista para recoger" || latestReq.status === "Entregada");
+  const canSeeCard = canDownloadCredential(latestReq);
 
   let credentialSectionHtml = "";
   if (canSeeCard) {
@@ -1112,11 +1132,7 @@ function handleNewRequest(event) {
     return;
   }
 
-  const hasPendingRequest = appState.requests.some(
-    (request) =>
-      request.studentControl === studentControl &&
-      ["En revisión", "En impresión", "Lista para recoger"].includes(request.status)
-  );
+  const hasPendingRequest = hasActiveRequest(studentControl, appState.requests);
   if (hasPendingRequest) {
     showAppNotice("Ya existe una solicitud en proceso para este expediente.", true);
     renderStudentPortal();
@@ -1254,7 +1270,32 @@ function renderAdminPanel() {
   const container = document.getElementById("admin-content");
 
   if (!isAdminAuthenticated) {
-    container.innerHTML = `
+    let storedAdminHash = "";
+    try {
+      storedAdminHash = localStorage.getItem(ADMIN_HASH_STORAGE_KEY) || "";
+    } catch (error) {
+      console.error("CredenFlow: no fue posible leer la clave del panel.", error);
+    }
+    const needsSetup = !isValidHash(storedAdminHash);
+
+    container.innerHTML = needsSetup
+      ? `
+      <div class="card" style="max-width:480px; margin:0 auto;">
+        <span class="pill">Servicios Escolares</span>
+        <h2 style="margin:10px 0 6px;">Crear la clave del panel</h2>
+        <p class="muted" style="margin-bottom:16px;">
+          Es la primera vez que se abre el panel en este navegador. Crea una clave de al menos
+          ${MIN_ADMIN_PASSCODE_LENGTH} caracteres con letras y números. Solo se guarda en este navegador;
+          no es un sistema de autenticación seguro.
+        </p>
+        <form id="admin-setup-form" class="stack-lg" style="gap:12px;">
+          <input type="password" id="admin-new-pass" aria-label="Nueva clave del panel" placeholder="Nueva clave" autocomplete="new-password" required />
+          <input type="password" id="admin-new-pass-confirm" aria-label="Confirmar clave del panel" placeholder="Confirmar clave" autocomplete="new-password" required />
+          <button type="submit" class="btn btn-primary">Crear clave y entrar</button>
+        </form>
+      </div>
+    `
+      : `
       <div class="card" style="max-width:480px; margin:0 auto;">
         <span class="pill">Servicios Escolares</span>
         <h2 style="margin:10px 0 6px;">Acceso Administrativo</h2>
@@ -1265,8 +1306,9 @@ function renderAdminPanel() {
           <input
             type="password"
             id="admin-pass-input"
-            aria-label="Clave administrativa de demostración"
-            placeholder="Clave administrativa de demostración"
+            aria-label="Clave del panel"
+            placeholder="Clave del panel"
+            autocomplete="current-password"
             required
           />
           <button type="submit" class="btn btn-primary">Ingresar al panel</button>
@@ -1274,23 +1316,59 @@ function renderAdminPanel() {
       </div>
     `;
 
-    document.getElementById("admin-login-form").addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const pass = document.getElementById("admin-pass-input").value.trim();
-      let passHash = "";
+    const hashOrWarn = async (text) => {
       try {
-        passHash = await sha256Hex(pass);
+        return await sha256Hex(text);
       } catch (error) {
         console.error("CredenFlow: no fue posible verificar la clave.", error);
         showAppNotice("Este navegador no permite verificar la clave. Abre el sitio desde GitHub Pages (https).", true);
-        return;
+        return "";
       }
-      if (passHash === ADMIN_PASSCODE_SHA256) {
+    };
+
+    if (needsSetup) {
+      document.getElementById("admin-setup-form").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const pass = document.getElementById("admin-new-pass").value;
+        const confirmPass = document.getElementById("admin-new-pass-confirm").value;
+        if (!isValidAdminPasscode(pass)) {
+          showAppNotice(
+            `La clave debe tener al menos ${MIN_ADMIN_PASSCODE_LENGTH} caracteres, con letras y números, sin espacios al inicio o al final.`,
+            true
+          );
+          return;
+        }
+        if (pass !== confirmPass) {
+          showAppNotice("Las dos claves no coinciden.", true);
+          return;
+        }
+        const passHash = await hashOrWarn(pass);
+        if (!passHash) return;
+        try {
+          localStorage.setItem(ADMIN_HASH_STORAGE_KEY, passHash);
+        } catch (error) {
+          console.error("CredenFlow: no fue posible guardar la clave del panel.", error);
+          showAppNotice("No se pudo guardar la clave en este navegador.", true);
+          return;
+        }
+        showAppNotice("Clave creada. Guárdala: se pedirá cada vez que entres al panel en este navegador.");
+        isAdminAuthenticated = true;
+        renderAdminPanel();
+      });
+      return;
+    }
+
+    document.getElementById("admin-login-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const pass = document.getElementById("admin-pass-input").value;
+      const passHash = await hashOrWarn(pass);
+      if (!passHash) return;
+      if (passHash === storedAdminHash) {
         showAppNotice("");
         isAdminAuthenticated = true;
         renderAdminPanel();
       } else {
-        showAppNotice("Clave incorrecta. La clave de demostración está indicada en el README.", true);
+        showAppNotice("Clave incorrecta.", true);
       }
     });
     return;
@@ -1300,6 +1378,44 @@ function renderAdminPanel() {
   const reviewCount = appState.requests.filter((r) => r.status === "En revisión").length;
   const readyCount = appState.requests.filter((r) => r.status === "Lista para recoger").length;
   const deliveredCount = appState.requests.filter((r) => r.status === "Entregada").length;
+
+  // Lote de impresión: todas las credenciales «En impresión» en una sola hoja.
+  const printBatch = getPrintBatch(appState.requests);
+  const printBatchHtml = `
+    <div class="card">
+      <h3 style="margin:0 0 6px;">Lote de impresión · ${printBatch.length} credencial(es) en impresión</h3>
+      <p class="muted" style="margin:0 0 10px; font-size:0.85rem;">
+        Genera una hoja con todas las credenciales del lote para imprimirlas juntas y, al terminar,
+        márcalas como «Lista para recoger» de una vez. Cada alumno recibe su aviso.
+      </p>
+      <div style="display:flex; gap:8px; flex-wrap:wrap;">
+        <button type="button" class="btn btn-primary" id="btn-print-batch"${printBatch.length ? "" : " disabled"}>
+          Imprimir lote
+        </button>
+        <button type="button" class="btn btn-accent" id="btn-batch-ready"${printBatch.length ? "" : " disabled"}>
+          Marcar lote como «Lista para recoger»
+        </button>
+      </div>
+    </div>
+  `;
+
+  // Métrica del trámite: se calcula con las fechas que el sistema registra.
+  const processTime = getProcessTimeStats(appState.requests);
+  const formatDays = (summary) =>
+    summary.count === 0
+      ? "Sin datos aún"
+      : `${summary.average} días en promedio (máx. ${summary.max}; ${summary.count} solicitud(es))`;
+  const processTimeHtml = `
+    <div class="card">
+      <h3 style="margin:0 0 6px;">Tiempo del trámite (medido por el sistema)</h3>
+      <p style="margin:0 0 4px;"><strong>Solicitud → lista para recoger:</strong> ${escapeHtml(formatDays(processTime.toReady))}</p>
+      <p style="margin:0 0 6px;"><strong>Solicitud → entregada:</strong> ${escapeHtml(formatDays(processTime.toDelivered))}</p>
+      <p class="muted" style="margin:0; font-size:0.8rem;">
+        Antes (dato de Servicios Escolares): de 2 a 4 meses en primera vez y de 1 a 2 semanas en reposición.
+        Esta cifra solo refleja las solicitudes guardadas en este navegador.
+      </p>
+    </div>
+  `;
 
   // Automatización: al abrir el panel se calculan las solicitudes atrasadas.
   const overdueRequests = getOverdueRequests(appState.requests);
@@ -1513,6 +1629,10 @@ function renderAdminPanel() {
       </div>
     </div>
 
+    ${processTimeHtml}
+
+    ${printBatchHtml}
+
     <div class="card">
       <div class="toolbar-filters" style="margin-bottom:14px;">
         <input
@@ -1661,14 +1781,91 @@ function renderAdminPanel() {
           updatedReq.status === "Lista para recoger" || updatedReq.status === "Entregada";
         if (includeCard) {
           generateCredentialPng(student, updatedReq, (pngUrl) => {
-            openEmailPreview(student, updatedReq, pngUrl);
+            openEmailPreview(student, updatedReq, pngUrl, true);
           });
         } else {
-          openEmailPreview(student, updatedReq, "");
+          openEmailPreview(student, updatedReq, "", true);
         }
       }
     });
   });
+
+  const printBatchButton = document.getElementById("btn-print-batch");
+  if (printBatchButton) {
+    printBatchButton.addEventListener("click", () => {
+      const batch = getPrintBatch(appState.requests);
+      if (batch.length === 0) return;
+      // La ventana se abre durante el clic para que el navegador no la bloquee.
+      const printWindow = window.open("", "_blank");
+      if (!printWindow) {
+        showAppNotice("El navegador bloqueó la ventana de impresión. Permite ventanas emergentes para este sitio.", true);
+        return;
+      }
+      printWindow.document.write("<p style='font-family:sans-serif'>Preparando el lote de impresión…</p>");
+      const images = [];
+      const drawNext = (position) => {
+        if (position >= batch.length) {
+          const cards = images
+            .map(
+              (item) =>
+                `<figure><img src="${escapeHtml(item.url)}" alt="Credencial ${escapeHtml(item.folio)}" /><figcaption>${escapeHtml(item.folio)}</figcaption></figure>`
+            )
+            .join("");
+          printWindow.document.open();
+          printWindow.document.write(`<!DOCTYPE html><html lang="es"><head><meta charset="utf-8" />
+            <title>Lote de impresión CredenFlow · ${escapeHtml(getLocalDate())}</title>
+            <style>
+              body { font-family: 'Segoe UI', sans-serif; margin: 12mm; }
+              h1 { font-size: 14pt; margin: 0 0 8mm; }
+              .grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6mm; }
+              figure { margin: 0; break-inside: avoid; text-align: center; }
+              img { width: 100%; border: 1px solid #94a3b8; }
+              figcaption { font-size: 9pt; color: #475569; }
+            </style></head><body>
+            <h1>Lote de impresión · ${images.length} credencial(es) · ${escapeHtml(getLocalDate())}</h1>
+            <div class="grid">${cards}</div>
+            <script>window.onload = function () { window.print(); };<\/script>
+            </body></html>`);
+          printWindow.document.close();
+          return;
+        }
+        const request = batch[position];
+        const student = appState.students.find((s) => s.control === request.studentControl);
+        if (!student) {
+          drawNext(position + 1);
+          return;
+        }
+        generateCredentialPng(student, request, (url) => {
+          images.push({ folio: request.folio, url });
+          drawNext(position + 1);
+        });
+      };
+      drawNext(0);
+    });
+  }
+
+  const batchReadyButton = document.getElementById("btn-batch-ready");
+  if (batchReadyButton) {
+    batchReadyButton.addEventListener("click", () => {
+      const folios = getPrintBatch(appState.requests).map((request) => request.folio);
+      if (folios.length === 0) return;
+      if (!confirm(`¿Marcar ${folios.length} credencial(es) como «Lista para recoger»?`)) return;
+      const result = applyBatchStatus(
+        appState.requests,
+        folios,
+        "Lista para recoger",
+        "Tu credencial está lista. Acude con tu folio a Servicios Escolares para recogerla."
+      );
+      result.changed.forEach((folio) => delete adminRowDrafts[folio]);
+      const saved = saveState(appState, true);
+      if (!saved) return;
+      renderAdminPanel();
+      showAppNotice(
+        `Lote actualizado: ${result.changed.length} credencial(es) lista(s) para recoger` +
+          (result.skipped.length ? `; ${result.skipped.length} no cambiaron.` : ".")
+      );
+    });
+  }
 
   container.querySelectorAll(".btn-confirm-payment").forEach((btn) => {
     btn.addEventListener("click", () => handleAdminPaymentDecision(Number(btn.dataset.index), "Pagado"));
@@ -1714,7 +1911,7 @@ function renderAdminPanel() {
 
       if (student) {
         generateCredentialPng(student, updatedReq, (pngUrl) => {
-          openEmailPreview(student, updatedReq, pngUrl);
+          openEmailPreview(student, updatedReq, pngUrl, true);
         });
       }
     });

@@ -388,6 +388,25 @@
   const HASH_PATTERN = /^[0-9a-f]{64}$/;
   const MAX_NIP_ATTEMPTS = 5;
 
+  // Clave del panel: ya no hay una clave fija publicada. La primera vez que
+  // se abre el panel en un navegador, Servicios Escolares crea la suya.
+  const MIN_ADMIN_PASSCODE_LENGTH = 8;
+
+  function isValidAdminPasscode(passcode) {
+    return (
+      typeof passcode === "string" &&
+      passcode.length >= MIN_ADMIN_PASSCODE_LENGTH &&
+      passcode.length <= 64 &&
+      /[A-Za-zÁÉÍÓÚÜÑáéíóúüñ]/.test(passcode) &&
+      /\d/.test(passcode) &&
+      passcode.trim() === passcode
+    );
+  }
+
+  function isValidHash(value) {
+    return typeof value === "string" && HASH_PATTERN.test(value);
+  }
+
   function isValidNip(nip) {
     return typeof nip === "string" && NIP_PATTERN.test(nip);
   }
@@ -530,6 +549,122 @@
       .sort((a, b) => b.days - a.days);
   }
 
+  // Métrica «tiempo del trámite»: días desde que se crea la solicitud hasta
+  // que queda lista y hasta que se entrega. Sirve para medir el «después» y
+  // compararlo con el «antes» (2 a 4 meses que reportó Servicios Escolares).
+  function daysFromTo(fromText, toText) {
+    const from = parseLocalDate(fromText);
+    const to = parseLocalDate(toText);
+    if (!from || !to) return null;
+    return Math.max(0, Math.round((to - from) / 86400000));
+  }
+
+  function getReadyDate(request) {
+    const history = request && Array.isArray(request.history) ? request.history : [];
+    const entry = history.find((item) => item && item.status === "Lista para recoger");
+    return entry ? entry.date : null;
+  }
+
+  function summarizeDays(values) {
+    if (values.length === 0) return { count: 0, average: null, max: null };
+    const total = values.reduce((sum, value) => sum + value, 0);
+    return {
+      count: values.length,
+      average: Math.round((total / values.length) * 10) / 10,
+      max: Math.max(...values)
+    };
+  }
+
+  // Solo cuentan las solicitudes cuyo trámite quedó registrado desde el
+  // inicio (primer aviso en «En revisión»). Los datos de ejemplo y los
+  // guardados antes de la bandeja de avisos no tienen ese registro y no se
+  // usan, para no reportar tiempos que el sistema no midió.
+  function isFullyTracked(request) {
+    const history = request && Array.isArray(request.history) ? request.history : [];
+    return history.length > 0 && history[0] && history[0].status === "En revisión";
+  }
+
+  function getProcessTimeStats(requests) {
+    const toReady = [];
+    const toDelivered = [];
+    (Array.isArray(requests) ? requests : []).forEach((request) => {
+      if (!request || !isFullyTracked(request)) return;
+      const readyDays = daysFromTo(request.createdAt, getReadyDate(request));
+      if (readyDays !== null) toReady.push(readyDays);
+      if (request.status === "Entregada") {
+        const deliveredDays = daysFromTo(request.createdAt, request.deliveredAt);
+        if (deliveredDays !== null) toDelivered.push(deliveredDays);
+      }
+    });
+    return { toReady: summarizeDays(toReady), toDelivered: summarizeDays(toDelivered) };
+  }
+
+  // Lote de impresión: junta todas las solicitudes «En impresión» que ya pueden
+  // pasar a «Lista para recoger», para imprimirlas en una sola hoja y
+  // marcarlas listas de una vez (antes se hacía una por una).
+  function getPrintBatch(requests) {
+    return (Array.isArray(requests) ? requests : []).filter(
+      (request) =>
+        request &&
+        request.status === "En impresión" &&
+        validateStatusTransition(request, "Lista para recoger").ok
+    );
+  }
+
+  // Aplica el mismo cambio de estado a varias solicitudes. Cada una se valida
+  // con el flujo de estados; las que no cumplen se reportan y no se tocan.
+  function applyBatchStatus(requests, folios, nextStatus, notice, today = new Date()) {
+    const wanted = new Set(Array.isArray(folios) ? folios : []);
+    const result = { changed: [], skipped: [] };
+    (Array.isArray(requests) ? requests : []).forEach((request) => {
+      if (!request || !wanted.has(request.folio)) return;
+      const check = validateStatusTransition(request, nextStatus);
+      if (!check.ok || request.status === nextStatus) {
+        result.skipped.push({ folio: request.folio, message: check.ok ? "Ya estaba en ese estado." : check.message });
+        return;
+      }
+      applyStatusChange(request, nextStatus, notice, today);
+      result.changed.push(request.folio);
+    });
+    return result;
+  }
+
+  // Aviso que sí sale del sistema: arma un enlace mailto: con el correo
+  // institucional del alumno, el asunto y el texto del aviso. Al abrirlo, el
+  // programa de correo de Servicios Escolares muestra el mensaje listo y una
+  // persona solo presiona «Enviar». Devuelve "" si el correo no es válido.
+  function buildNoticeMailto(student, request) {
+    if (!student || !request || !isValidInstitutionalEmail(student.email, student.control)) return "";
+    const subject = `CredenFlow · Actualización de credencial (${request.folio})`;
+    const body = [
+      `Hola ${student.name}:`,
+      "",
+      String(request.notice || ""),
+      "",
+      `Folio: ${request.folio} · Trámite: ${request.type} · Estado: ${request.status}`,
+      "",
+      "Servicios Escolares · TecNM Campus Matehuala"
+    ].join("\r\n");
+    return `mailto:${student.email.trim().toLowerCase()}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+  }
+
+  // RN-03: un alumno no puede abrir otra solicitud mientras tenga una activa.
+  const ACTIVE_REQUEST_STATUSES = Object.freeze(["En revisión", "En impresión", "Lista para recoger"]);
+
+  function hasActiveRequest(studentControl, requests) {
+    return (Array.isArray(requests) ? requests : []).some(
+      (request) =>
+        request &&
+        request.studentControl === studentControl &&
+        ACTIVE_REQUEST_STATUSES.includes(request.status)
+    );
+  }
+
+  // RN-05: la credencial digital solo se ve y se descarga cuando ya está lista.
+  function canDownloadCredential(request) {
+    return Boolean(request) && (request.status === "Lista para recoger" || request.status === "Entregada");
+  }
+
   function getLocalDate(today = new Date()) {
     const now = toValidDate(today);
     const year = now.getFullYear();
@@ -656,6 +791,13 @@
     getAutomaticNextStatus,
     daysBetween,
     getOverdueRequests,
+    getProcessTimeStats,
+    getPrintBatch,
+    applyBatchStatus,
+    buildNoticeMailto,
+    ACTIVE_REQUEST_STATUSES,
+    hasActiveRequest,
+    canDownloadCredential,
     validatePaymentTransition,
     getPaymentRefBase,
     formatPaymentRef,
@@ -680,6 +822,9 @@
     getCoverCrop,
     sha256Hex,
     MAX_NIP_ATTEMPTS,
+    MIN_ADMIN_PASSCODE_LENGTH,
+    isValidAdminPasscode,
+    isValidHash,
     isValidNip,
     getNipHash
   });

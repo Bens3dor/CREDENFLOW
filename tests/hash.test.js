@@ -13,14 +13,33 @@ test("V2: sha256Hex coincide con el vector de prueba estándar", async () => {
   );
 });
 
-test("V2: app.js ya no contiene la clave en texto plano, solo su hash", async () => {
-  const source = fs.readFileSync(path.join(__dirname, "..", "app.js"), "utf8");
-  assert.equal(source.includes('"admin2026"'), false);
-  const match = source.match(/ADMIN_PASSCODE_SHA256 = "([0-9a-f]{64})"/);
-  assert.ok(match, "no se encontró ADMIN_PASSCODE_SHA256");
-  // La clave de demostración documentada en el README sigue funcionando.
-  assert.equal(await sha256Hex("admin2026"), match[1]);
-  assert.notEqual(await sha256Hex("Admin2026"), match[1]);
+test("V2 (revisión 10 dic): no hay clave del panel fija en el código ni publicada en el README", () => {
+  const app = fs.readFileSync(path.join(__dirname, "..", "app.js"), "utf8");
+  const readme = fs.readFileSync(path.join(__dirname, "..", "README.md"), "utf8");
+  assert.equal(app.includes("admin2026"), false);
+  assert.equal(readme.includes("admin2026"), false);
+  assert.equal(/ADMIN_PASSCODE_SHA256/.test(app), false, "ya no hay hash fijo de una clave conocida");
+  assert.ok(app.includes("ADMIN_HASH_STORAGE_KEY"), "la clave se crea y se guarda por navegador");
+});
+
+const { isValidAdminPasscode, isValidHash, MIN_ADMIN_PASSCODE_LENGTH } = require("../core.js");
+
+test("Clave del panel: mínimo 8 caracteres con letras y números", () => {
+  assert.equal(MIN_ADMIN_PASSCODE_LENGTH, 8);
+  assert.equal(isValidAdminPasscode("Escolares2027"), true);
+  assert.equal(isValidAdminPasscode("abc12"), false, "muy corta");
+  assert.equal(isValidAdminPasscode("solamenteletras"), false, "sin números");
+  assert.equal(isValidAdminPasscode("12345678"), false, "sin letras");
+  assert.equal(isValidAdminPasscode(" clave2027 "), false, "espacios al inicio o al final");
+  assert.equal(isValidAdminPasscode("a1".repeat(33)), false, "más de 64 caracteres");
+  assert.equal(isValidAdminPasscode(undefined), false);
+});
+
+test("Clave del panel: solo se acepta un hash SHA-256 guardado con formato válido", async () => {
+  assert.equal(isValidHash(await sha256Hex("Escolares2027")), true);
+  assert.equal(isValidHash("admin2026"), false);
+  assert.equal(isValidHash("A".repeat(64)), false);
+  assert.equal(isValidHash(null), false);
 });
 
 // V3: NIP del alumno

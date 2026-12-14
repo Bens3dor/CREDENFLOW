@@ -556,11 +556,20 @@
     };
   }
 
+  // Solo cuentan las solicitudes cuyo trámite quedó registrado desde el
+  // inicio (primer aviso en «En revisión»). Los datos de ejemplo y los
+  // guardados antes de la bandeja de avisos no tienen ese registro y no se
+  // usan, para no reportar tiempos que el sistema no midió.
+  function isFullyTracked(request) {
+    const history = request && Array.isArray(request.history) ? request.history : [];
+    return history.length > 0 && history[0] && history[0].status === "En revisión";
+  }
+
   function getProcessTimeStats(requests) {
     const toReady = [];
     const toDelivered = [];
     (Array.isArray(requests) ? requests : []).forEach((request) => {
-      if (!request) return;
+      if (!request || !isFullyTracked(request)) return;
       const readyDays = daysFromTo(request.createdAt, getReadyDate(request));
       if (readyDays !== null) toReady.push(readyDays);
       if (request.status === "Entregada") {

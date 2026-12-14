@@ -45,9 +45,9 @@ test("V5: Servicios Escolares confirma solo pagos reportados", () => {
 
 test("V5: un pago por verificar todavía no permite pasar a impresión", () => {
   const reported = replacement({ paymentStatus: "Pago por verificar" });
-  assert.equal(validateStatusTransition(reported, "En impresión").code, "PAYMENT_REQUIRED");
+  assert.equal(validateStatusTransition(reported, "Credencial lista").code, "PAYMENT_REQUIRED");
   const confirmed = replacement({ paymentStatus: "Pagado" });
-  assert.equal(validateStatusTransition(confirmed, "En impresión").ok, true);
+  assert.equal(validateStatusTransition(confirmed, "Credencial lista").ok, true);
 });
 
 test("V5: Primera vez y solicitudes cerradas no aceptan pagos", () => {

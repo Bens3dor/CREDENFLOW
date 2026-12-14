@@ -33,9 +33,9 @@ test("L3: la tabla de transiciones cubre todos los estados y solo apunta a estad
   }
 });
 
-test("L3: el camino normal En revisión → En impresión → Lista → Entregada es válido", () => {
+test("L3: el camino normal En revisión → Credencial lista → Entregada es válido", () => {
   let req = makeRequest();
-  for (const next of ["En impresión", "Lista para recoger", "Entregada"]) {
+  for (const next of ["Credencial lista", "Entregada"]) {
     const result = validateStatusTransition(req, next);
     assert.equal(result.ok, true, `${req.status} → ${next}: ${result.message}`);
     req = { ...req, status: next };
@@ -50,7 +50,7 @@ test("L3: no se puede saltar etapas (En revisión → Entregada)", () => {
 
 test("L4: no se puede entregar ni avanzar una solicitud rechazada", () => {
   const rejected = makeRequest({ status: "Rechazada" });
-  for (const next of ["En revisión", "En impresión", "Lista para recoger", "Entregada"]) {
+  for (const next of ["En revisión", "Credencial lista", "Entregada"]) {
     const result = validateStatusTransition(rejected, next);
     assert.equal(result.ok, false);
     assert.equal(result.code, "FINAL_STATUS");
@@ -59,29 +59,29 @@ test("L4: no se puede entregar ni avanzar una solicitud rechazada", () => {
 
 test("L5: no se puede regresar desde Entregada", () => {
   const delivered = makeRequest({ status: "Entregada", deliveredAt: "2026-12-08" });
-  for (const next of ["En revisión", "En impresión", "Lista para recoger", "Rechazada"]) {
+  for (const next of ["En revisión", "Credencial lista", "Rechazada"]) {
     assert.equal(validateStatusTransition(delivered, next).code, "FINAL_STATUS");
   }
   assert.deepEqual(getNextStatuses("Entregada"), []);
 });
 
-test("L5: no se puede regresar de Lista para recoger a En revisión", () => {
-  const ready = makeRequest({ status: "Lista para recoger" });
+test("L5: no se puede regresar de Credencial lista a En revisión", () => {
+  const ready = makeRequest({ status: "Credencial lista" });
   assert.equal(validateStatusTransition(ready, "En revisión").ok, false);
 });
 
-test("reposición sin pago confirmado no pasa a En impresión", () => {
+test("reposición sin pago confirmado no queda Credencial lista", () => {
   const unpaid = makeRequest({
     type: "Reposición",
     paymentStatus: "Pago pendiente",
     paymentRef: "REF-123456 (Pago pendiente)"
   });
-  const result = validateStatusTransition(unpaid, "En impresión");
+  const result = validateStatusTransition(unpaid, "Credencial lista");
   assert.equal(result.ok, false);
   assert.equal(result.code, "PAYMENT_REQUIRED");
 
   const paid = { ...unpaid, paymentStatus: "Pagado" };
-  assert.equal(validateStatusTransition(paid, "En impresión").ok, true);
+  assert.equal(validateStatusTransition(paid, "Credencial lista").ok, true);
 });
 
 test("reposición sin pago sí se puede rechazar", () => {
@@ -91,7 +91,7 @@ test("reposición sin pago sí se puede rechazar", () => {
 
 test("sin fotografía no se avanza, pero sí se puede rechazar", () => {
   const noPhoto = makeRequest({ photoData: "" });
-  assert.equal(validateStatusTransition(noPhoto, "En impresión").code, "PHOTO_REQUIRED");
+  assert.equal(validateStatusTransition(noPhoto, "Credencial lista").code, "PHOTO_REQUIRED");
   assert.equal(validateStatusTransition(noPhoto, "Rechazada").ok, true);
 });
 

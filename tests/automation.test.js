@@ -11,7 +11,7 @@ const {
   daysBetween,
   getOverdueRequests,
   REVIEW_ALERT_DAYS,
-  PICKUP_ALERT_DAYS
+  DOWNLOAD_ALERT_DAYS
 } = require("../core.js");
 
 const DEC_8_2026 = new Date(2026, 11, 8);
@@ -42,26 +42,26 @@ test("Referencia automática: derivada del folio con dígito verificador", () =>
 test("Bandeja de avisos: cada cambio queda registrado con fecha y estado", () => {
   const request = { status: "En revisión", type: "Primera vez", notice: "" };
   appendHistory(request, "Solicitud registrada", DEC_8_2026);
-  applyStatusChange(request, "En impresión", "Tu credencial está en impresión", new Date(2026, 11, 9));
+  applyStatusChange(request, "Credencial lista", "Tu credencial digital está lista", new Date(2026, 11, 9));
   assert.equal(request.history.length, 2);
   assert.deepEqual(request.history[1], {
     date: "2026-12-09",
-    status: "En impresión",
+    status: "Credencial lista",
     paymentStatus: "Pagado",
-    message: "Tu credencial está en impresión"
+    message: "Tu credencial digital está lista"
   });
   assert.equal(request.statusChangedAt, "2026-12-09");
 });
 
 test("Bandeja de avisos: la entrega registra la fecha automáticamente", () => {
-  const request = { status: "Lista para recoger", type: "Primera vez", deliveredAt: null };
+  const request = { status: "Credencial lista", type: "Primera vez", deliveredAt: null };
   applyStatusChange(request, "Entregada", "Entregada", DEC_8_2026);
   assert.equal(request.deliveredAt, "2026-12-08");
 });
 
-test("Avance automático: reposición con pago confirmado y foto pasa a En impresión", () => {
+test("Avance automático: reposición con pago confirmado y foto queda Credencial lista", () => {
   const base = { type: "Reposición", status: "En revisión", photoData: PHOTO };
-  assert.equal(getAutomaticNextStatus({ ...base, paymentStatus: "Pagado" }), "En impresión");
+  assert.equal(getAutomaticNextStatus({ ...base, paymentStatus: "Pagado" }), "Credencial lista");
   assert.equal(getAutomaticNextStatus({ ...base, paymentStatus: "Pago por verificar" }), null);
   assert.equal(getAutomaticNextStatus({ ...base, paymentStatus: "Pagado", photoData: "" }), null);
   assert.equal(getAutomaticNextStatus({ ...base, paymentStatus: "Pagado", status: "Rechazada" }), null);
@@ -74,22 +74,22 @@ test("Alertas: días transcurridos entre fechas locales", () => {
   assert.equal(daysBetween("no-fecha", DEC_8_2026), 0);
 });
 
-test("Alertas: solicitudes atrasadas en revisión o sin recoger", () => {
+test("Alertas: solicitudes atrasadas en revisión o credenciales sin descargar", () => {
   const requests = [
     { folio: "A", status: "En revisión", createdAt: "2026-12-01" },
     { folio: "B", status: "En revisión", createdAt: "2026-12-07" },
-    { folio: "C", status: "Lista para recoger", createdAt: "2026-10-01", statusChangedAt: "2026-11-20" },
-    { folio: "D", status: "Lista para recoger", createdAt: "2026-10-01", statusChangedAt: "2026-12-05" },
+    { folio: "C", status: "Credencial lista", createdAt: "2026-10-01", statusChangedAt: "2026-11-20" },
+    { folio: "D", status: "Credencial lista", createdAt: "2026-10-01", statusChangedAt: "2026-12-05" },
     { folio: "E", status: "Entregada", createdAt: "2026-01-01" }
   ];
   const overdue = getOverdueRequests(requests, DEC_8_2026);
   assert.deepEqual(
     overdue.map((item) => [item.folio, item.days, item.kind]),
     [
-      ["C", 18, "pickup"],
+      ["C", 18, "download"],
       ["A", 7, "review"]
     ]
   );
   assert.equal(REVIEW_ALERT_DAYS, 3);
-  assert.equal(PICKUP_ALERT_DAYS, 10);
+  assert.equal(DOWNLOAD_ALERT_DAYS, 10);
 });

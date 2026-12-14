@@ -11,7 +11,7 @@ const student = {
 const request = {
   folio: "CF-2026-001",
   type: "Reposición",
-  status: "Lista para recoger",
+  status: "Credencial lista",
   notice: "Tu credencial está lista & puedes recogerla."
 };
 
@@ -23,7 +23,7 @@ test("Aviso por correo: va al correo institucional con asunto y texto del aviso"
   const body = params.get("body");
   assert.ok(body.includes("Hola Ana Sofía Mendoza Cruz:"));
   assert.ok(body.includes("Tu credencial está lista & puedes recogerla."), "el & no corta el mensaje");
-  assert.ok(body.includes("Folio: CF-2026-001 · Trámite: Reposición · Estado: Lista para recoger"));
+  assert.ok(body.includes("Folio: CF-2026-001 · Trámite: Reposición · Estado: Credencial lista"));
 });
 
 test("Aviso por correo: no arma el enlace si el correo no es el institucional del alumno", () => {

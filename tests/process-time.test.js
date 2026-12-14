@@ -3,11 +3,10 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { getProcessTimeStats, applyStatusChange } = require("../core.js");
 
-test("Tiempo del trámite: días hasta Lista para recoger y hasta Entregada", () => {
+test("Tiempo del trámite: días hasta Credencial lista y hasta que el alumno la descarga", () => {
   const request = { folio: "CF-2026-010", status: "En revisión", createdAt: "2026-12-01", history: [] };
   applyStatusChange(request, "En revisión", "Solicitud registrada", new Date(2026, 11, 1));
-  applyStatusChange(request, "En impresión", "En impresión", new Date(2026, 11, 2));
-  applyStatusChange(request, "Lista para recoger", "Lista", new Date(2026, 11, 4));
+  applyStatusChange(request, "Credencial lista", "Lista", new Date(2026, 11, 4));
   applyStatusChange(request, "Entregada", "Entregada", new Date(2026, 11, 9));
   const stats = getProcessTimeStats([request]);
   assert.deepEqual(stats.toReady, { count: 1, average: 3, max: 3 });
@@ -16,11 +15,11 @@ test("Tiempo del trámite: días hasta Lista para recoger y hasta Entregada", ()
 
 test("Tiempo del trámite: promedio con un decimal y máximo", () => {
   const make = (createdAt, readyAt) => ({
-    status: "Lista para recoger",
+    status: "Credencial lista",
     createdAt,
     history: [
       { date: createdAt, status: "En revisión" },
-      { date: readyAt, status: "Lista para recoger" }
+      { date: readyAt, status: "Credencial lista" }
     ]
   });
   const stats = getProcessTimeStats([make("2026-12-01", "2026-12-02"), make("2026-12-01", "2026-12-03"), make("2026-12-01", "2026-12-03")]);
@@ -42,9 +41,9 @@ test("Tiempo del trámite: sin datos o con fechas inválidas no inventa valores"
 
 test("Tiempo del trámite: no cuenta solicitudes sin registro desde el inicio (datos de ejemplo)", () => {
   const sample = {
-    status: "Lista para recoger",
+    status: "Credencial lista",
     createdAt: "2026-11-12",
-    history: [{ date: "2026-11-12", status: "Lista para recoger" }]
+    history: [{ date: "2026-11-12", status: "Credencial lista" }]
   };
   assert.equal(getProcessTimeStats([sample]).toReady.count, 0);
 });

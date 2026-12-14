@@ -3,8 +3,8 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { hasActiveRequest, canDownloadCredential, ACTIVE_REQUEST_STATUSES, REQUEST_STATUSES } = require("../core.js");
 
-test("RN-03: con una solicitud En revisión, En impresión o Lista para recoger no se abre otra", () => {
-  for (const status of ["En revisión", "En impresión", "Lista para recoger"]) {
+test("RN-03: con una solicitud En revisión o Credencial lista no se abre otra", () => {
+  for (const status of ["En revisión", "Credencial lista"]) {
     const requests = [{ studentControl: "22660101", status }];
     assert.equal(hasActiveRequest("22660101", requests), true, status);
   }
@@ -29,10 +29,10 @@ test("RN-03: los estados activos son exactamente los no finales", () => {
   assert.deepEqual([...finals].sort(), ["Entregada", "Rechazada"]);
 });
 
-test("RN-05: la credencial se descarga solo en Lista para recoger o Entregada", () => {
-  assert.equal(canDownloadCredential({ status: "Lista para recoger" }), true);
+test("RN-05: la credencial se descarga solo en Credencial lista o Entregada", () => {
+  assert.equal(canDownloadCredential({ status: "Credencial lista" }), true);
   assert.equal(canDownloadCredential({ status: "Entregada" }), true);
-  for (const status of ["En revisión", "En impresión", "Rechazada"]) {
+  for (const status of ["En revisión", "Rechazada"]) {
     assert.equal(canDownloadCredential({ status }), false, status);
   }
   assert.equal(canDownloadCredential(undefined), false);

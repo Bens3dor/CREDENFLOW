@@ -28,8 +28,7 @@
 
   const REQUEST_STATUSES = Object.freeze([
     "En revisión",
-    "En impresión",
-    "Lista para recoger",
+    "Credencial lista",
     "Entregada",
     "Rechazada"
   ]);
@@ -37,10 +36,13 @@
   // Flujo de estados permitido (L3, L4, L5). Cada estado solo puede avanzar a
   // los estados listados. "Entregada" y "Rechazada" son estados finales:
   // después de ellos el alumno debe iniciar una solicitud nueva.
+  // Credencial digital (14 dic): ya no hay estado de impresión ni de entrega
+  // en ventanilla. Al aprobarse, la credencial queda «Credencial lista» para
+  // descargarla en el celular; imprimirla es decisión del alumno. Pasa a
+  // «Entregada» sola cuando el alumno la descarga por primera vez.
   const STATUS_TRANSITIONS = Object.freeze({
-    "En revisión": Object.freeze(["En impresión", "Rechazada"]),
-    "En impresión": Object.freeze(["Lista para recoger", "Rechazada"]),
-    "Lista para recoger": Object.freeze(["Entregada"]),
+    "En revisión": Object.freeze(["Credencial lista", "Rechazada"]),
+    "Credencial lista": Object.freeze(["Entregada"]),
     "Entregada": Object.freeze([]),
     "Rechazada": Object.freeze([])
   });
@@ -317,14 +319,14 @@
       };
     }
     if (
-      nextStatus === "En impresión" &&
+      nextStatus === "Credencial lista" &&
       request.type === "Reposición" &&
       resolvePaymentStatus(request) !== "Pagado"
     ) {
       return {
         ok: false,
         code: "PAYMENT_REQUIRED",
-        message: "La reposición no puede pasar a impresión hasta que el pago esté confirmado."
+        message: "La credencial de reposición no se emite hasta que el pago esté confirmado."
       };
     }
     return { ok: true, code: "OK", message: "" };
@@ -424,9 +426,9 @@
   // ---------------------------------------------------------------------------
 
   // Días sin revisión antes de marcar una solicitud como atrasada, y días en
-  // "Lista para recoger" antes de recordar que nadie la ha recogido.
+  // "Credencial lista" antes de recordar que el alumno no la ha descargado.
   const REVIEW_ALERT_DAYS = 3;
-  const PICKUP_ALERT_DAYS = 10;
+  const DOWNLOAD_ALERT_DAYS = 10;
   const MAX_HISTORY_ENTRIES = 50;
 
   // Folio consecutivo por año: CF-2026-001, CF-2026-002, ...
@@ -501,8 +503,8 @@
     return request;
   }
 
-  // Regla automática: una reposición "En revisión" con fotografía válida avanza
-  // sola a "En impresión" en cuanto Servicios Escolares confirma el pago.
+  // Regla automática: una reposición "En revisión" con fotografía válida pasa
+  // sola a "Credencial lista" en cuanto Servicios Escolares confirma el pago.
   // Devuelve el siguiente estado o null si no aplica ninguna regla.
   function getAutomaticNextStatus(request) {
     if (
@@ -510,9 +512,9 @@
       request.type === "Reposición" &&
       request.status === "En revisión" &&
       resolvePaymentStatus(request) === "Pagado" &&
-      validateStatusTransition(request, "En impresión").ok
+      validateStatusTransition(request, "Credencial lista").ok
     ) {
-      return "En impresión";
+      return "Credencial lista";
     }
     return null;
   }
@@ -530,7 +532,7 @@
     return Math.max(0, Math.round((todayMidnight - from) / 86400000));
   }
 
-  // Alertas del panel: solicitudes sin revisar o sin recoger por demasiados días.
+  // Alertas del panel: solicitudes sin revisar o sin descargar por demasiados días.
   function getOverdueRequests(requests, today = new Date()) {
     return (Array.isArray(requests) ? requests : [])
       .map((request) => {
@@ -540,8 +542,8 @@
         if (request.status === "En revisión" && days > REVIEW_ALERT_DAYS) {
           return { folio: request.folio, status: request.status, days, kind: "review" };
         }
-        if (request.status === "Lista para recoger" && days > PICKUP_ALERT_DAYS) {
-          return { folio: request.folio, status: request.status, days, kind: "pickup" };
+        if (request.status === "Credencial lista" && days > DOWNLOAD_ALERT_DAYS) {
+          return { folio: request.folio, status: request.status, days, kind: "download" };
         }
         return null;
       })
@@ -561,7 +563,7 @@
 
   function getReadyDate(request) {
     const history = request && Array.isArray(request.history) ? request.history : [];
-    const entry = history.find((item) => item && item.status === "Lista para recoger");
+    const entry = history.find((item) => item && item.status === "Credencial lista");
     return entry ? entry.date : null;
   }
 
@@ -599,34 +601,17 @@
     return { toReady: summarizeDays(toReady), toDelivered: summarizeDays(toDelivered) };
   }
 
-  // Lote de impresión: junta todas las solicitudes «En impresión» que ya pueden
-  // pasar a «Lista para recoger», para imprimirlas en una sola hoja y
-  // marcarlas listas de una vez (antes se hacía una por una).
-  function getPrintBatch(requests) {
-    return (Array.isArray(requests) ? requests : []).filter(
-      (request) =>
-        request &&
-        request.status === "En impresión" &&
-        validateStatusTransition(request, "Lista para recoger").ok
-    );
-  }
+  // Entrega digital automática: la primera vez que el alumno descarga su
+  // credencial, la solicitud pasa sola a «Entregada» y queda el aviso en su
+  // bandeja. Ya no hay que registrar la entrega en ventanilla.
+  const DOWNLOAD_NOTICE =
+    "Descargaste tu credencial digital. Puedes guardarla en tu celular o imprimirla si lo prefieres.";
 
-  // Aplica el mismo cambio de estado a varias solicitudes. Cada una se valida
-  // con el flujo de estados; las que no cumplen se reportan y no se tocan.
-  function applyBatchStatus(requests, folios, nextStatus, notice, today = new Date()) {
-    const wanted = new Set(Array.isArray(folios) ? folios : []);
-    const result = { changed: [], skipped: [] };
-    (Array.isArray(requests) ? requests : []).forEach((request) => {
-      if (!request || !wanted.has(request.folio)) return;
-      const check = validateStatusTransition(request, nextStatus);
-      if (!check.ok || request.status === nextStatus) {
-        result.skipped.push({ folio: request.folio, message: check.ok ? "Ya estaba en ese estado." : check.message });
-        return;
-      }
-      applyStatusChange(request, nextStatus, notice, today);
-      result.changed.push(request.folio);
-    });
-    return result;
+  function markCredentialDownloaded(request, today = new Date()) {
+    if (!request || request.status !== "Credencial lista") return false;
+    if (!validateStatusTransition(request, "Entregada").ok) return false;
+    applyStatusChange(request, "Entregada", DOWNLOAD_NOTICE, today);
+    return true;
   }
 
   // Aviso que sí sale del sistema: arma un enlace mailto: con el correo
@@ -649,7 +634,7 @@
   }
 
   // RN-03: un alumno no puede abrir otra solicitud mientras tenga una activa.
-  const ACTIVE_REQUEST_STATUSES = Object.freeze(["En revisión", "En impresión", "Lista para recoger"]);
+  const ACTIVE_REQUEST_STATUSES = Object.freeze(["En revisión", "Credencial lista"]);
 
   function hasActiveRequest(studentControl, requests) {
     return (Array.isArray(requests) ? requests : []).some(
@@ -662,7 +647,7 @@
 
   // RN-05: la credencial digital solo se ve y se descarga cuando ya está lista.
   function canDownloadCredential(request) {
-    return Boolean(request) && (request.status === "Lista para recoger" || request.status === "Entregada");
+    return Boolean(request) && (request.status === "Credencial lista" || request.status === "Entregada");
   }
 
   function getLocalDate(today = new Date()) {
@@ -753,7 +738,23 @@
   // descartar datos guardados por un cambio de redacción.
   const LEGACY_SEMESTER_LABELS = Object.freeze({ "3.º semestre": "3.er semestre", "1.º semestre": "1.er semestre" });
 
+  // Datos guardados con el flujo anterior (con impresión): «En impresión» y
+  // «Lista para recoger» ya tenían el pago y la foto aprobados, así que pasan
+  // a «Credencial lista».
+  const LEGACY_STATUS_LABELS = Object.freeze({ "En impresión": "Credencial lista", "Lista para recoger": "Credencial lista" });
+
   function migrateState(state) {
+    if (state && Array.isArray(state.requests)) {
+      state.requests.forEach((request) => {
+        if (!request) return;
+        if (LEGACY_STATUS_LABELS[request.status]) request.status = LEGACY_STATUS_LABELS[request.status];
+        if (Array.isArray(request.history)) {
+          request.history.forEach((entry) => {
+            if (entry && LEGACY_STATUS_LABELS[entry.status]) entry.status = LEGACY_STATUS_LABELS[entry.status];
+          });
+        }
+      });
+    }
     if (state && Array.isArray(state.students)) {
       state.students.forEach((student) => {
         if (student && LEGACY_SEMESTER_LABELS[student.semester]) {
@@ -782,7 +783,7 @@
     getNextStatuses,
     validateStatusTransition,
     REVIEW_ALERT_DAYS,
-    PICKUP_ALERT_DAYS,
+    DOWNLOAD_ALERT_DAYS,
     generateFolio,
     getPaymentReference,
     isValidPaymentReference,
@@ -792,8 +793,7 @@
     daysBetween,
     getOverdueRequests,
     getProcessTimeStats,
-    getPrintBatch,
-    applyBatchStatus,
+    markCredentialDownloaded,
     buildNoticeMailto,
     ACTIVE_REQUEST_STATUSES,
     hasActiveRequest,

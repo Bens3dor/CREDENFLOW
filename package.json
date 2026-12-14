@@ -4,6 +4,7 @@
   "private": true,
   "description": "Prototipo para el trámite de credenciales estudiantiles del TecNM Campus Matehuala",
   "scripts": {
+    "start": "node server/servidor.js",
     "test": "node --test"
   },
   "license": "MIT"

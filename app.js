@@ -22,7 +22,7 @@ const {
   formatPaymentRef,
   getPaymentLabel,
   REVIEW_ALERT_DAYS,
-  PICKUP_ALERT_DAYS,
+  DOWNLOAD_ALERT_DAYS,
   generateFolio,
   getPaymentReference,
   appendHistory,
@@ -32,8 +32,7 @@ const {
   hasActiveRequest,
   canDownloadCredential,
   getProcessTimeStats,
-  getPrintBatch,
-  applyBatchStatus,
+  markCredentialDownloaded,
   buildNoticeMailto,
   isValidControlGeneration,
   getInvalidGenerationMessage,
@@ -99,11 +98,11 @@ const DEFAULT_DATA = {
       folio: "CF-2026-001",
       studentControl: "22660101",
       type: "Reposición",
-      status: "Lista para recoger",
+      status: "Credencial lista",
       paymentStatus: "Pagado",
       paymentRef: "REF-2026001-4 (Pagado)",
       photoData: SAMPLE_PHOTO_BLUE,
-      notice: "Tu credencial está lista. Descárgala en digital o acude con tu folio a Servicios Escolares.",
+      notice: "Tu credencial digital está lista. Descárgala en tu celular; si quieres, también puedes imprimirla.",
       createdAt: "2026-11-12",
       deliveredAt: null
     },
@@ -178,17 +177,151 @@ function loadState() {
 function saveState(state, preserveNotice = false) {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    pushSharedState();
     if (!preserveNotice) {
       showAppNotice("");
     }
     return true;
   } catch (error) {
+    if (sharedDb.enabled) {
+      pushSharedState();
+      return true;
+    }
     console.error("CredenFlow: no fue posible guardar los cambios.", error);
     showAppNotice(
       "No se pudieron guardar los cambios en este navegador. Libera espacio o habilita el almacenamiento local.",
       true
     );
     return false;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Base de datos compartida DE PRUEBA (server/servidor.js).
+// Si el sitio se abre desde ese servidor, alumnos y solicitudes se guardan
+// también en el servidor: el alumno (en su celular) y Servicios Escolares (en
+// su computadora) ven los mismos datos. Cada navegador consulta cada pocos
+// segundos si hubo cambios. Si el sitio se abre desde GitHub Pages o como
+// archivo, no hay servidor y todo sigue en el navegador (modo local).
+// ---------------------------------------------------------------------------
+const SHARED_DB_URL = "api/estado";
+const SHARED_POLL_MS = 4000;
+const sharedDb = { enabled: false, version: 0, queue: Promise.resolve(), saving: 0, needsRender: false };
+
+function setSyncStatus(text, isError = false) {
+  const el = document.getElementById("sync-status");
+  if (!el) return;
+  el.textContent = text;
+  el.hidden = !text;
+  el.classList.toggle("sync-status-error", isError);
+}
+
+function isUserTyping() {
+  const el = document.activeElement;
+  return Boolean(el && el.closest && el.closest(".view") && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));
+}
+
+// Vuelve a dibujar la vista abierta con los datos nuevos. Si la persona está
+// escribiendo, espera para no borrarle lo que captura.
+function refreshActiveView() {
+  if (isUserTyping()) {
+    sharedDb.needsRender = true;
+    return;
+  }
+  sharedDb.needsRender = false;
+  const active = document.querySelector(".view.active");
+  if (!active) return;
+  if (active.id === "view-student") renderStudentPortal();
+  if (active.id === "view-admin") renderAdminPanel();
+}
+
+function applySharedRecord(record) {
+  if (!record || !Number.isInteger(record.version)) return false;
+  sharedDb.version = record.version;
+  if (!record.state) return false;
+  const migrated = migrateState(record.state);
+  if (!isValidState(migrated)) {
+    setSyncStatus("La base compartida tiene datos que no cumplen las reglas; se siguen usando los de este navegador.", true);
+    return false;
+  }
+  appState = normalizeState(migrated);
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(appState));
+  } catch (error) {
+    // La copia local es solo un respaldo; la base compartida ya tiene los datos.
+  }
+  refreshActiveView();
+  return true;
+}
+
+function pushSharedState() {
+  if (!sharedDb.enabled) return;
+  sharedDb.saving += 1;
+  sharedDb.queue = sharedDb.queue
+    .then(async () => {
+      const response = await fetch(SHARED_DB_URL, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ baseVersion: sharedDb.version, state: appState })
+      });
+      const data = await response.json();
+      if (response.ok) {
+        sharedDb.version = data.version;
+        setSyncStatus(`Base de datos compartida de prueba: conectada (versión ${data.version}).`);
+      } else if (response.status === 409) {
+        applySharedRecord(data);
+        showAppNotice(
+          "Otra persona guardó cambios al mismo tiempo. Se cargó la versión más reciente; revisa y repite tu último cambio si hace falta.",
+          true
+        );
+      } else {
+        setSyncStatus(`La base compartida no aceptó el cambio: ${data.error || response.status}.`, true);
+      }
+    })
+    .catch(() => {
+      setSyncStatus("Sin conexión con la base compartida: el último cambio quedó solo en este navegador.", true);
+    })
+    .finally(() => {
+      sharedDb.saving -= 1;
+    });
+}
+
+async function pollSharedState() {
+  if (!sharedDb.enabled || sharedDb.saving > 0) return;
+  try {
+    const response = await fetch(`${SHARED_DB_URL}?version=${sharedDb.version}`, { cache: "no-store" });
+    if (!response.ok) return;
+    const data = await response.json();
+    if (data.changed && sharedDb.saving === 0) applySharedRecord(data);
+    else if (sharedDb.needsRender) refreshActiveView();
+    setSyncStatus(`Base de datos compartida de prueba: conectada (versión ${sharedDb.version}).`);
+  } catch (error) {
+    setSyncStatus("Sin conexión con la base compartida. Se reintentará en unos segundos.", true);
+  }
+}
+
+async function initSharedDb() {
+  if (!/^https?:$/.test(location.protocol) || typeof fetch !== "function") {
+    setSyncStatus("Modo local: los datos se guardan solo en este navegador.");
+    return;
+  }
+  try {
+    const response = await fetch(SHARED_DB_URL, { cache: "no-store" });
+    const isJson = (response.headers.get("Content-Type") || "").includes("application/json");
+    if (!response.ok || !isJson) throw new Error("sin servidor");
+    const record = await response.json();
+    sharedDb.enabled = true;
+    if (record.state) {
+      applySharedRecord(record);
+    } else {
+      // Base nueva: se llena con los datos de este navegador.
+      sharedDb.version = record.version;
+      pushSharedState();
+    }
+    setSyncStatus(`Base de datos compartida de prueba: conectada (versión ${sharedDb.version}).`);
+    setInterval(pollSharedState, SHARED_POLL_MS);
+  } catch (error) {
+    setSyncStatus("Modo local: los datos se guardan solo en este navegador (sin servidor de base compartida).");
   }
 }
 
@@ -288,7 +421,7 @@ function openEmailPreview(student, request, cardImageUrl, fromAdmin = false) {
          <div style="font-size:0.82rem; font-weight:600; margin-bottom:6px;">Adjunto: Credencial_${escapeHtml(student.control)}.png</div>
          <img src="${escapeHtml(cardImageUrl)}" alt="Credencial adjunta" style="width:100%; max-width:340px; border-radius:8px; border:1px solid var(--border);" />
        </div>`
-    : `<p class="muted" style="font-size:0.85rem; margin-top:8px;">La imagen digital de tu credencial estará adjunta cuando el trámite pase a <strong>Lista para recoger</strong> o <strong>Entregada</strong>.</p>`;
+    : `<p class="muted" style="font-size:0.85rem; margin-top:8px;">La imagen digital de tu credencial estará adjunta cuando el trámite pase a <strong>Credencial lista</strong>.</p>`;
 
   emailModalBody.innerHTML = `
     <div class="email-meta">
@@ -405,7 +538,7 @@ function generateCredentialPng(student, request, callback) {
 }
 
 function getStatusBadge(status) {
-  if (status === "Lista para recoger" || status === "Entregada") {
+  if (status === "Credencial lista" || status === "Entregada") {
     return `<span class="badge badge-success">${escapeHtml(status)}</span>`;
   }
   if (status === "Rechazada") {
@@ -772,6 +905,13 @@ function renderStudentPortal() {
         link.href = pngUrl;
         link.download = `Credencial_${student.control}_${latestReq.folio}.png`;
         link.click();
+        // Entrega digital automática: la primera descarga marca la solicitud
+        // como «Entregada» y deja el aviso en la bandeja del alumno.
+        if (markCredentialDownloaded(latestReq)) {
+          if (!saveState(appState, true)) return;
+          renderStudentPortal();
+          showAppNotice("Credencial descargada. Tu trámite quedó como «Entregada». Puedes guardarla en tu celular o imprimirla si lo prefieres.");
+        }
       });
     });
 
@@ -829,13 +969,13 @@ function handleAdminPaymentDecision(idx, nextPaymentStatus) {
   targetReq.paymentRef = formatPaymentRef(targetReq.paymentRef, nextPaymentStatus);
 
   // Automatización: si ya se cumplen todas las condiciones (pago confirmado y
-  // fotografía válida), la solicitud avanza sola a "En impresión".
+  // fotografía válida), la credencial digital queda lista sola.
   const automaticStatus = nextPaymentStatus === "Pagado" ? getAutomaticNextStatus(targetReq) : null;
   if (automaticStatus) {
     applyStatusChange(
       targetReq,
       automaticStatus,
-      "Servicios Escolares confirmó tu pago. Tu credencial pasó automáticamente a impresión."
+      "Servicios Escolares confirmó tu pago. Tu credencial digital ya está lista: descárgala desde el portal."
     );
   } else {
     targetReq.notice =
@@ -1376,28 +1516,8 @@ function renderAdminPanel() {
 
   const totalCount = appState.requests.length;
   const reviewCount = appState.requests.filter((r) => r.status === "En revisión").length;
-  const readyCount = appState.requests.filter((r) => r.status === "Lista para recoger").length;
+  const readyCount = appState.requests.filter((r) => r.status === "Credencial lista").length;
   const deliveredCount = appState.requests.filter((r) => r.status === "Entregada").length;
-
-  // Lote de impresión: todas las credenciales «En impresión» en una sola hoja.
-  const printBatch = getPrintBatch(appState.requests);
-  const printBatchHtml = `
-    <div class="card">
-      <h3 style="margin:0 0 6px;">Lote de impresión · ${printBatch.length} credencial(es) en impresión</h3>
-      <p class="muted" style="margin:0 0 10px; font-size:0.85rem;">
-        Genera una hoja con todas las credenciales del lote para imprimirlas juntas y, al terminar,
-        márcalas como «Lista para recoger» de una vez. Cada alumno recibe su aviso.
-      </p>
-      <div style="display:flex; gap:8px; flex-wrap:wrap;">
-        <button type="button" class="btn btn-primary" id="btn-print-batch"${printBatch.length ? "" : " disabled"}>
-          Imprimir lote
-        </button>
-        <button type="button" class="btn btn-accent" id="btn-batch-ready"${printBatch.length ? "" : " disabled"}>
-          Marcar lote como «Lista para recoger»
-        </button>
-      </div>
-    </div>
-  `;
 
   // Métrica del trámite: se calcula con las fechas que el sistema registra.
   const processTime = getProcessTimeStats(appState.requests);
@@ -1408,11 +1528,11 @@ function renderAdminPanel() {
   const processTimeHtml = `
     <div class="card">
       <h3 style="margin:0 0 6px;">Tiempo del trámite (medido por el sistema)</h3>
-      <p style="margin:0 0 4px;"><strong>Solicitud → lista para recoger:</strong> ${escapeHtml(formatDays(processTime.toReady))}</p>
-      <p style="margin:0 0 6px;"><strong>Solicitud → entregada:</strong> ${escapeHtml(formatDays(processTime.toDelivered))}</p>
+      <p style="margin:0 0 4px;"><strong>Solicitud → credencial lista:</strong> ${escapeHtml(formatDays(processTime.toReady))}</p>
+      <p style="margin:0 0 6px;"><strong>Solicitud → descargada por el alumno:</strong> ${escapeHtml(formatDays(processTime.toDelivered))}</p>
       <p class="muted" style="margin:0; font-size:0.8rem;">
         Antes (dato de Servicios Escolares): de 2 a 4 meses en primera vez y de 1 a 2 semanas en reposición.
-        Esta cifra solo refleja las solicitudes guardadas en este navegador.
+        ${sharedDb.enabled ? "Incluye todas las solicitudes de la base compartida de prueba." : "Esta cifra solo refleja las solicitudes guardadas en este navegador."}
       </p>
     </div>
   `;
@@ -1425,14 +1545,14 @@ function renderAdminPanel() {
       <div class="card" role="alert" style="border-left:4px solid var(--danger-text, #b91c1c);">
         <h3 style="margin:0 0 6px;">Alertas automáticas · ${overdueRequests.length} solicitud(es) atrasada(s)</h3>
         <p class="muted" style="margin:0 0 8px; font-size:0.85rem;">
-          Se marcan las solicitudes con más de ${REVIEW_ALERT_DAYS} días «En revisión» y las que llevan más de ${PICKUP_ALERT_DAYS} días «Lista para recoger».
+          Se marcan las solicitudes con más de ${REVIEW_ALERT_DAYS} días «En revisión» y las credenciales con más de ${DOWNLOAD_ALERT_DAYS} días «Credencial lista» sin descargar.
         </p>
         <ul style="margin:0; padding-left:18px;">
           ${overdueRequests
             .map(
               (item) =>
                 `<li><strong>${escapeHtml(item.folio)}</strong>: ${item.days} días ${
-                  item.kind === "review" ? "sin revisar" : "sin recoger"
+                  item.kind === "review" ? "sin revisar" : "sin descargar"
                 } (${escapeHtml(item.status)})</li>`
             )
             .join("")}
@@ -1465,8 +1585,11 @@ function renderAdminPanel() {
     PHOTO_REQUIRED: "requiere fotografía",
     PAYMENT_REQUIRED: "requiere pago confirmado"
   };
+  // «Entregada» no se elige a mano: se marca sola cuando el alumno descarga
+  // su credencial digital.
+  const getAdminStatusChoices = (req) => [req.status, ...getNextStatuses(req.status).filter((st) => st !== "Entregada")];
   const statusSelectOptions = (req, selectedStatus) =>
-    [req.status, ...getNextStatuses(req.status)]
+    getAdminStatusChoices(req)
       .map((st) => {
         const check = validateStatusTransition(req, st);
         const selectedAttr = selectedStatus === st ? " selected" : "";
@@ -1489,7 +1612,7 @@ function renderAdminPanel() {
       };
 
       const deliveredText = req.deliveredAt
-        ? `<div class="muted" style="font-size:0.78rem; margin-top:4px;">Entregada: ${escapeHtml(req.deliveredAt)}</div>`
+        ? `<div class="muted" style="font-size:0.78rem; margin-top:4px;">Descargada: ${escapeHtml(req.deliveredAt)}</div>`
         : "";
 
       const photoData = getSafePhotoData(req.photoData);
@@ -1497,16 +1620,11 @@ function renderAdminPanel() {
         ? `<img src="${escapeHtml(photoData)}" alt="Foto de ${escapeHtml(student.name)}" class="admin-photo-thumb" />`
         : `<div class="admin-photo-thumb" style="display:grid; place-items:center; font-size:0.7rem; color:var(--muted);">Sin foto</div>`;
 
-      const isFinalStatus = getNextStatuses(req.status).length === 0;
-      const deliverCheck = validateStatusTransition(req, "Entregada");
-      const canDeliver = deliverCheck.ok && req.status !== "Entregada";
-      const deliverTitle = canDeliver
-        ? ""
-        : req.status === "Entregada"
-        ? "La credencial ya fue entregada."
-        : req.status === "Lista para recoger"
-        ? deliverCheck.message
-        : "Solo se puede entregar una solicitud en estado «Lista para recoger».";
+      const isFinalStatus = getAdminStatusChoices(req).length === 1;
+      const finalTitle =
+        req.status === "Credencial lista"
+          ? "La credencial ya está lista; pasa a «Entregada» cuando el alumno la descarga."
+          : "Estado final: no admite más cambios.";
       const draft = adminRowDrafts[req.folio] || {};
       const selectedStatus =
         draft.status && validateStatusTransition(req, draft.status).ok ? draft.status : req.status;
@@ -1544,7 +1662,7 @@ function renderAdminPanel() {
                    </div>
                    ${
                      req.status === "En revisión" && getSafePhotoData(req.photoData)
-                       ? `<div class="muted" style="font-size:0.72rem; margin-top:4px;">Al confirmar, avanza automáticamente a «En impresión».</div>`
+                       ? `<div class="muted" style="font-size:0.72rem; margin-top:4px;">Al confirmar, la credencial digital queda lista automáticamente.</div>`
                        : ""
                    }`
                 : ""
@@ -1561,7 +1679,7 @@ function renderAdminPanel() {
           </td>
           <td style="padding:12px 8px;">
             <div style="display:flex; flex-direction:column; gap:6px; min-width:225px;">
-              <select class="admin-status-select" data-index="${originalIndex}" aria-label="Estado de la solicitud ${escapeHtml(req.folio)}"${isFinalStatus ? ` disabled title="Estado final: no admite más cambios."` : ""}>
+              <select class="admin-status-select" data-index="${originalIndex}" aria-label="Estado de la solicitud ${escapeHtml(req.folio)}"${isFinalStatus ? ` disabled title="${escapeHtml(finalTitle)}"` : ""}>
                 ${statusSelectOptions(req, selectedStatus)}
               </select>
               <input
@@ -1585,9 +1703,6 @@ function renderAdminPanel() {
                 <button type="button" class="btn btn-primary btn-save-req" data-index="${originalIndex}" style="padding:6px 10px; font-size:0.8rem;">
                   Guardar y notificar
                 </button>
-                <button type="button" class="btn btn-accent btn-deliver-req" data-index="${originalIndex}" style="padding:6px 10px; font-size:0.8rem;"${canDeliver ? "" : ` disabled title="${escapeHtml(deliverTitle)}"`}>
-                  Registrar entrega
-                </button>
               </div>
             </div>
           </td>
@@ -1600,7 +1715,7 @@ function renderAdminPanel() {
     <div class="section-header">
       <div>
         <h2>Panel de Administración · Servicios Escolares</h2>
-        <p class="muted">Gestiona solicitudes, verifica fotografías, previsualiza avisos y registra entregas.</p>
+        <p class="muted">Gestiona solicitudes, verifica fotografías y emite credenciales digitales con su aviso.</p>
       </div>
       <div class="action-row" style="margin-top:0;">
         <button type="button" class="btn btn-outline" id="btn-reset-system">Restablecer datos iniciales</button>
@@ -1620,18 +1735,16 @@ function renderAdminPanel() {
         <h3 style="margin:6px 0 0; font-size:1.6rem; color:var(--warn-text);">${reviewCount}</h3>
       </div>
       <div class="card">
-        <span class="muted">Listas para recoger</span>
+        <span class="muted">Credenciales listas (sin descargar)</span>
         <h3 style="margin:6px 0 0; font-size:1.6rem; color:var(--accent);">${readyCount}</h3>
       </div>
       <div class="card">
-        <span class="muted">Entregadas</span>
+        <span class="muted">Descargadas (entregadas)</span>
         <h3 style="margin:6px 0 0; font-size:1.6rem; color:var(--success-text);">${deliveredCount}</h3>
       </div>
     </div>
 
     ${processTimeHtml}
-
-    ${printBatchHtml}
 
     <div class="card">
       <div class="toolbar-filters" style="margin-bottom:14px;">
@@ -1752,7 +1865,18 @@ function renderAdminPanel() {
       const rawNotice = noticeInp.value.trim().slice(0, 500);
       const rejectReason = reasonInp ? reasonInp.value.trim().slice(0, 500) : "";
 
-      let finalNotice = rawNotice || "Estado actualizado por el departamento de Servicios Escolares.";
+      const currentReq = appState.requests[idx];
+      const DEFAULT_NOTICES = {
+        "Credencial lista": "Tu credencial digital está lista. Descárgala desde el portal; puedes guardarla en tu celular o imprimirla si lo prefieres."
+      };
+      // Si se cambia el estado sin escribir un aviso nuevo, se usa el aviso del
+      // nuevo estado en lugar de repetir el anterior.
+      const keepsOldNotice =
+        !rawNotice || (nextStatus !== currentReq.status && rawNotice === String(currentReq.notice || "").trim());
+      let finalNotice =
+        keepsOldNotice && DEFAULT_NOTICES[nextStatus]
+          ? DEFAULT_NOTICES[nextStatus]
+          : rawNotice || "Estado actualizado por el departamento de Servicios Escolares.";
       if (nextStatus === "Rechazada") {
         if (rejectReason) {
           finalNotice = rejectReason.toLowerCase().startsWith("solicitud rechazada")
@@ -1778,7 +1902,7 @@ function renderAdminPanel() {
 
       if (student) {
         const includeCard =
-          updatedReq.status === "Lista para recoger" || updatedReq.status === "Entregada";
+          updatedReq.status === "Credencial lista" || updatedReq.status === "Entregada";
         if (includeCard) {
           generateCredentialPng(student, updatedReq, (pngUrl) => {
             openEmailPreview(student, updatedReq, pngUrl, true);
@@ -1790,83 +1914,6 @@ function renderAdminPanel() {
     });
   });
 
-  const printBatchButton = document.getElementById("btn-print-batch");
-  if (printBatchButton) {
-    printBatchButton.addEventListener("click", () => {
-      const batch = getPrintBatch(appState.requests);
-      if (batch.length === 0) return;
-      // La ventana se abre durante el clic para que el navegador no la bloquee.
-      const printWindow = window.open("", "_blank");
-      if (!printWindow) {
-        showAppNotice("El navegador bloqueó la ventana de impresión. Permite ventanas emergentes para este sitio.", true);
-        return;
-      }
-      printWindow.document.write("<p style='font-family:sans-serif'>Preparando el lote de impresión…</p>");
-      const images = [];
-      const drawNext = (position) => {
-        if (position >= batch.length) {
-          const cards = images
-            .map(
-              (item) =>
-                `<figure><img src="${escapeHtml(item.url)}" alt="Credencial ${escapeHtml(item.folio)}" /><figcaption>${escapeHtml(item.folio)}</figcaption></figure>`
-            )
-            .join("");
-          printWindow.document.open();
-          printWindow.document.write(`<!DOCTYPE html><html lang="es"><head><meta charset="utf-8" />
-            <title>Lote de impresión CredenFlow · ${escapeHtml(getLocalDate())}</title>
-            <style>
-              body { font-family: 'Segoe UI', sans-serif; margin: 12mm; }
-              h1 { font-size: 14pt; margin: 0 0 8mm; }
-              .grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6mm; }
-              figure { margin: 0; break-inside: avoid; text-align: center; }
-              img { width: 100%; border: 1px solid #94a3b8; }
-              figcaption { font-size: 9pt; color: #475569; }
-            </style></head><body>
-            <h1>Lote de impresión · ${images.length} credencial(es) · ${escapeHtml(getLocalDate())}</h1>
-            <div class="grid">${cards}</div>
-            <script>window.onload = function () { window.print(); };<\/script>
-            </body></html>`);
-          printWindow.document.close();
-          return;
-        }
-        const request = batch[position];
-        const student = appState.students.find((s) => s.control === request.studentControl);
-        if (!student) {
-          drawNext(position + 1);
-          return;
-        }
-        generateCredentialPng(student, request, (url) => {
-          images.push({ folio: request.folio, url });
-          drawNext(position + 1);
-        });
-      };
-      drawNext(0);
-    });
-  }
-
-  const batchReadyButton = document.getElementById("btn-batch-ready");
-  if (batchReadyButton) {
-    batchReadyButton.addEventListener("click", () => {
-      const folios = getPrintBatch(appState.requests).map((request) => request.folio);
-      if (folios.length === 0) return;
-      if (!confirm(`¿Marcar ${folios.length} credencial(es) como «Lista para recoger»?`)) return;
-      const result = applyBatchStatus(
-        appState.requests,
-        folios,
-        "Lista para recoger",
-        "Tu credencial está lista. Acude con tu folio a Servicios Escolares para recogerla."
-      );
-      result.changed.forEach((folio) => delete adminRowDrafts[folio]);
-      const saved = saveState(appState, true);
-      if (!saved) return;
-      renderAdminPanel();
-      showAppNotice(
-        `Lote actualizado: ${result.changed.length} credencial(es) lista(s) para recoger` +
-          (result.skipped.length ? `; ${result.skipped.length} no cambiaron.` : ".")
-      );
-    });
-  }
-
   container.querySelectorAll(".btn-confirm-payment").forEach((btn) => {
     btn.addEventListener("click", () => handleAdminPaymentDecision(Number(btn.dataset.index), "Pagado"));
   });
@@ -1874,46 +1921,7 @@ function renderAdminPanel() {
   container.querySelectorAll(".btn-reject-payment").forEach((btn) => {
     btn.addEventListener("click", () => handleAdminPaymentDecision(Number(btn.dataset.index), "Pago pendiente"));
   });
-
-  container.querySelectorAll(".btn-deliver-req").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const idx = Number(btn.dataset.index);
-      if (!Number.isInteger(idx) || !appState.requests[idx]) return;
-      const currentReq = appState.requests[idx];
-      if (currentReq.status === "Entregada") {
-        showAppNotice(`La credencial del folio ${currentReq.folio} ya fue entregada.`, true);
-        return;
-      }
-      const transition = validateStatusTransition(currentReq, "Entregada");
-      if (!transition.ok) {
-        showAppNotice(
-          transition.code === "NOT_ALLOWED" || transition.code === "FINAL_STATUS"
-            ? `No es posible registrar la entrega: la solicitud está «${currentReq.status}». Solo se entregan solicitudes «Lista para recoger».`
-            : transition.message,
-          true
-        );
-        return;
-      }
-      delete adminRowDrafts[currentReq.folio];
-      applyStatusChange(
-        appState.requests[idx],
-        "Entregada",
-        "Tu credencial ha sido entregada y el registro quedó asentado en Servicios Escolares."
-      );
-
-      const saved = saveState(appState, true);
-      if (!saved) return;
-
-      const updatedReq = appState.requests[idx];
-      const student = appState.students.find((s) => s.control === updatedReq.studentControl);
-      renderAdminPanel();
-      showAppNotice(`Entrega registrada para el folio ${updatedReq.folio}.`);
-
-      if (student) {
-        generateCredentialPng(student, updatedReq, (pngUrl) => {
-          openEmailPreview(student, updatedReq, pngUrl, true);
-        });
-      }
-    });
-  });
 }
+
+// Al abrir la página se busca la base de datos compartida de prueba.
+initSharedDb();

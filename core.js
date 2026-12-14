@@ -601,6 +601,25 @@
     return result;
   }
 
+  // Aviso que sí sale del sistema: arma un enlace mailto: con el correo
+  // institucional del alumno, el asunto y el texto del aviso. Al abrirlo, el
+  // programa de correo de Servicios Escolares muestra el mensaje listo y una
+  // persona solo presiona «Enviar». Devuelve "" si el correo no es válido.
+  function buildNoticeMailto(student, request) {
+    if (!student || !request || !isValidInstitutionalEmail(student.email, student.control)) return "";
+    const subject = `CredenFlow · Actualización de credencial (${request.folio})`;
+    const body = [
+      `Hola ${student.name}:`,
+      "",
+      String(request.notice || ""),
+      "",
+      `Folio: ${request.folio} · Trámite: ${request.type} · Estado: ${request.status}`,
+      "",
+      "Servicios Escolares · TecNM Campus Matehuala"
+    ].join("\r\n");
+    return `mailto:${student.email.trim().toLowerCase()}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+  }
+
   // RN-03: un alumno no puede abrir otra solicitud mientras tenga una activa.
   const ACTIVE_REQUEST_STATUSES = Object.freeze(["En revisión", "En impresión", "Lista para recoger"]);
 
@@ -747,6 +766,7 @@
     getProcessTimeStats,
     getPrintBatch,
     applyBatchStatus,
+    buildNoticeMailto,
     ACTIVE_REQUEST_STATUSES,
     hasActiveRequest,
     canDownloadCredential,

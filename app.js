@@ -33,6 +33,7 @@ const {
   getProcessTimeStats,
   getPrintBatch,
   applyBatchStatus,
+  buildNoticeMailto,
   isValidControlGeneration,
   getInvalidGenerationMessage,
   getAllowedSemestersForControl,
@@ -265,7 +266,19 @@ document.addEventListener("keydown", (event) => {
   }
 });
 
-function openEmailPreview(student, request, cardImageUrl) {
+// fromAdmin: el panel de Servicios Escolares además ofrece enviar el aviso
+// por correo real (enlace mailto: que abre el programa de correo).
+function openEmailPreview(student, request, cardImageUrl, fromAdmin = false) {
+  const mailtoUrl = fromAdmin ? buildNoticeMailto(student, request) : "";
+  const sendHtml = mailtoUrl
+    ? `<div style="margin-top:14px; display:flex; flex-direction:column; gap:6px;">
+         <a class="btn btn-primary" href="${escapeHtml(mailtoUrl)}" style="text-align:center;">Enviar este aviso por correo</a>
+         <span class="muted" style="font-size:0.78rem;">Abre tu programa de correo con el mensaje listo para ${escapeHtml(student.email)}. La credencial adjunta se agrega a mano si se desea.</span>
+       </div>`
+    : fromAdmin
+    ? `<p class="muted" style="font-size:0.8rem; margin-top:12px;">No se puede enviar por correo: el alumno no tiene un correo institucional válido.</p>`
+    : `<p class="muted" style="font-size:0.8rem; margin-top:12px;">Vista previa: el aviso por correo lo envía Servicios Escolares.</p>`;
+
   const attachmentHtml = cardImageUrl
     ? `<div style="margin-top:12px;">
          <div style="font-size:0.82rem; font-weight:600; margin-bottom:6px;">Adjunto: Credencial_${escapeHtml(student.control)}.png</div>
@@ -283,6 +296,7 @@ function openEmailPreview(student, request, cardImageUrl) {
     <p>${escapeHtml(request.notice)}</p>
     <p style="margin-bottom:0;"><strong>Folio:</strong> ${escapeHtml(request.folio)} · <strong>Trámite:</strong> ${escapeHtml(request.type)}</p>
     ${attachmentHtml}
+    ${sendHtml}
   `;
 
   previousFocusElement = document.activeElement;
@@ -1701,10 +1715,10 @@ function renderAdminPanel() {
           updatedReq.status === "Lista para recoger" || updatedReq.status === "Entregada";
         if (includeCard) {
           generateCredentialPng(student, updatedReq, (pngUrl) => {
-            openEmailPreview(student, updatedReq, pngUrl);
+            openEmailPreview(student, updatedReq, pngUrl, true);
           });
         } else {
-          openEmailPreview(student, updatedReq, "");
+          openEmailPreview(student, updatedReq, "", true);
         }
       }
     });
@@ -1831,7 +1845,7 @@ function renderAdminPanel() {
 
       if (student) {
         generateCredentialPng(student, updatedReq, (pngUrl) => {
-          openEmailPreview(student, updatedReq, pngUrl);
+          openEmailPreview(student, updatedReq, pngUrl, true);
         });
       }
     });

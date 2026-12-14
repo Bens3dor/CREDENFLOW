@@ -530,6 +530,23 @@
       .sort((a, b) => b.days - a.days);
   }
 
+  // RN-03: un alumno no puede abrir otra solicitud mientras tenga una activa.
+  const ACTIVE_REQUEST_STATUSES = Object.freeze(["En revisión", "En impresión", "Lista para recoger"]);
+
+  function hasActiveRequest(studentControl, requests) {
+    return (Array.isArray(requests) ? requests : []).some(
+      (request) =>
+        request &&
+        request.studentControl === studentControl &&
+        ACTIVE_REQUEST_STATUSES.includes(request.status)
+    );
+  }
+
+  // RN-05: la credencial digital solo se ve y se descarga cuando ya está lista.
+  function canDownloadCredential(request) {
+    return Boolean(request) && (request.status === "Lista para recoger" || request.status === "Entregada");
+  }
+
   function getLocalDate(today = new Date()) {
     const now = toValidDate(today);
     const year = now.getFullYear();
@@ -656,6 +673,9 @@
     getAutomaticNextStatus,
     daysBetween,
     getOverdueRequests,
+    ACTIVE_REQUEST_STATUSES,
+    hasActiveRequest,
+    canDownloadCredential,
     validatePaymentTransition,
     getPaymentRefBase,
     formatPaymentRef,

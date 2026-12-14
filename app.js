@@ -28,6 +28,8 @@ const {
   applyStatusChange,
   getAutomaticNextStatus,
   getOverdueRequests,
+  hasActiveRequest,
+  canDownloadCredential,
   isValidControlGeneration,
   getInvalidGenerationMessage,
   getAllowedSemestersForControl,
@@ -474,12 +476,9 @@ function renderStudentPortal() {
 
   const myRequests = appState.requests.filter((r) => r.studentControl === student.control);
   const latestReq = myRequests[myRequests.length - 1];
-  const hasPendingRequest = myRequests.some((request) =>
-    ["En revisión", "En impresión", "Lista para recoger"].includes(request.status)
-  );
+  const hasPendingRequest = hasActiveRequest(student.control, appState.requests);
 
-  const canSeeCard =
-    latestReq && (latestReq.status === "Lista para recoger" || latestReq.status === "Entregada");
+  const canSeeCard = canDownloadCredential(latestReq);
 
   let credentialSectionHtml = "";
   if (canSeeCard) {
@@ -1112,11 +1111,7 @@ function handleNewRequest(event) {
     return;
   }
 
-  const hasPendingRequest = appState.requests.some(
-    (request) =>
-      request.studentControl === studentControl &&
-      ["En revisión", "En impresión", "Lista para recoger"].includes(request.status)
-  );
+  const hasPendingRequest = hasActiveRequest(studentControl, appState.requests);
   if (hasPendingRequest) {
     showAppNotice("Ya existe una solicitud en proceso para este expediente.", true);
     renderStudentPortal();

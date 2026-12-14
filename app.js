@@ -1243,7 +1243,7 @@ function renderStudentRegistrationForm(controlNumber) {
       newStudent.nipHash = await getNipHash(controlNumber, nip);
     } catch (error) {
       console.error("CredenFlow: no fue posible proteger el NIP.", error);
-      showAppNotice("Este navegador no permite proteger el NIP. Abre el sitio desde GitHub Pages (https).", true);
+      showAppNotice("No fue posible proteger el NIP en este navegador. Intenta de nuevo o abre el sitio con otro navegador.", true);
       return;
     }
     // Revisión repetida tras la espera del hash, por si se envió dos veces.

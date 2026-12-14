@@ -22,6 +22,38 @@ test("V2 (revisión 10 dic): no hay clave del panel fija en el código ni public
   assert.ok(app.includes("ADMIN_HASH_STORAGE_KEY"), "la clave se crea y se guarda por navegador");
 });
 
+// Respaldo sin crypto.subtle: el navegador no lo ofrece al abrir el servidor de
+// prueba por la IP de la red (http://192.168.x.x), y el registro con NIP fallaba.
+const { sha256HexPure } = require("../core.js");
+const crypto = require("node:crypto");
+
+test("SHA-256 propio: coincide con los vectores estándar y con node:crypto", () => {
+  assert.equal(sha256HexPure("abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+  assert.equal(sha256HexPure(""), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+  assert.equal(
+    sha256HexPure("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),
+    "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+  );
+  for (const text of ["credenflow-nip:22660342:1234", "ñandú «Ñ» 😀", "x".repeat(55), "y".repeat(64), "z".repeat(1000)]) {
+    assert.equal(sha256HexPure(text), crypto.createHash("sha256").update(text, "utf8").digest("hex"), text.slice(0, 20));
+  }
+});
+
+test("SHA-256 propio: sin crypto.subtle, sha256Hex da el mismo hash del NIP", async () => {
+  const withSubtle = await getNipHashForTest("22660101", "1234");
+  const original = Object.getOwnPropertyDescriptor(globalThis, "crypto");
+  Object.defineProperty(globalThis, "crypto", { value: {}, configurable: true });
+  try {
+    assert.equal(await getNipHashForTest("22660101", "1234"), withSubtle);
+  } finally {
+    Object.defineProperty(globalThis, "crypto", original);
+  }
+});
+
+async function getNipHashForTest(control, nip) {
+  return require("../core.js").getNipHash(control, nip);
+}
+
 const { isValidAdminPasscode, isValidHash, MIN_ADMIN_PASSCODE_LENGTH } = require("../core.js");
 
 test("Clave del panel: mínimo 8 caracteres con letras y números", () => {

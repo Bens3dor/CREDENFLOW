@@ -68,7 +68,7 @@ Se ejecutan **dentro del navegador**; con el servidor de prueba, además, los ca
 
 ## Pruebas
 
-Las reglas del sistema están en `core.js`, como funciones puras que también se pueden ejecutar en Node.js. Hay **103 pruebas automatizadas** con `node:test`, que viene incluido en Node.js, así que no hay dependencias que instalar:
+Las reglas del sistema están en `core.js`, como funciones puras que también se pueden ejecutar en Node.js. Hay **105 pruebas automatizadas** con `node:test`, que viene incluido en Node.js, así que no hay dependencias que instalar:
 
 | Archivo | Qué prueba | Pruebas |
 | --- | --- | --- |
@@ -82,7 +82,7 @@ Las reglas del sistema están en `core.js`, como funciones puras que también se
 | `tests/state.test.js` | Validación de los datos guardados en el navegador | 6 |
 | `tests/sample-data.test.js` | Coherencia de los datos de ejemplo de `app.js` | 4 |
 | `tests/photo.test.js` | Recorte de la fotografía | 5 |
-| `tests/hash.test.js` | Hash del NIP, reglas de la clave del panel y que no esté publicada | 8 |
+| `tests/hash.test.js` | Hash del NIP (también sin `crypto.subtle`), reglas de la clave del panel y que no esté publicada | 10 |
 | `tests/business-rules.test.js` | RN-03 solicitud única activa y RN-05 credencial digital | 5 |
 | `tests/process-time.test.js` | Métrica del tiempo del trámite | 4 |
 | `tests/digital-delivery.test.js` | Credencial solo digital, entrega al descargar y datos del flujo anterior | 4 |
@@ -115,7 +115,8 @@ Sirve para demostrar el trámite completo entre el alumno y Servicios Escolares 
      ```powershell
      $env:ELECTRON_RUN_AS_NODE=1; & "$env:LOCALAPPDATA\Programs\Microsoft VS Code\Code.exe" server\servidor.js
      ```
-2. La consola muestra las direcciones. Servicios Escolares abre `http://localhost:3000/` y el alumno abre desde su celular `http://<IP de la computadora>:3000/` (misma red Wi-Fi). Si Windows pregunta por el firewall, permite el acceso en redes privadas.
+2. La consola muestra las direcciones. Servicios Escolares abre `http://localhost:3000/` y el alumno abre desde su celular `http://<IP de la computadora>:3000/` (misma red Wi-Fi). Si Windows pregunta por el firewall, permite el acceso en redes privadas. Usa la IP de tu red Wi-Fi (normalmente `192.168.x.x`); una que empieza con `169.254.` es de un adaptador sin red y el celular no la alcanza.
+   Al abrir el sitio por la IP (http), el navegador no ofrece `crypto.subtle`; en ese caso el NIP se protege con un SHA-256 propio de `core.js`, que da el mismo resultado.
 3. Arriba de cada página aparece «Base de datos compartida de prueba: conectada». Los datos quedan en `datos/credenflow-db.json` (no se sube a GitHub).
 
 Qué hace y qué no:

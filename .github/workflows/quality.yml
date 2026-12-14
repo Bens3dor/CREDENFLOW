@@ -24,6 +24,8 @@ jobs:
         run: |
           node --check core.js
           node --check app.js
+          node --check server/almacen.js
+          node --check server/servidor.js
 
       - name: Run unit tests
         run: node --test

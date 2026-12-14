@@ -205,6 +205,16 @@ a:focus-visible {
   color: var(--info-text);
 }
 
+.sync-status {
+  margin: 0 0 14px;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.sync-status-error {
+  color: var(--danger-text);
+}
+
 .app-notice-error {
   border-color: var(--danger-text);
   background: var(--danger-bg);

@@ -177,17 +177,151 @@ function loadState() {
 function saveState(state, preserveNotice = false) {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    pushSharedState();
     if (!preserveNotice) {
       showAppNotice("");
     }
     return true;
   } catch (error) {
+    if (sharedDb.enabled) {
+      pushSharedState();
+      return true;
+    }
     console.error("CredenFlow: no fue posible guardar los cambios.", error);
     showAppNotice(
       "No se pudieron guardar los cambios en este navegador. Libera espacio o habilita el almacenamiento local.",
       true
     );
     return false;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Base de datos compartida DE PRUEBA (server/servidor.js).
+// Si el sitio se abre desde ese servidor, alumnos y solicitudes se guardan
+// también en el servidor: el alumno (en su celular) y Servicios Escolares (en
+// su computadora) ven los mismos datos. Cada navegador consulta cada pocos
+// segundos si hubo cambios. Si el sitio se abre desde GitHub Pages o como
+// archivo, no hay servidor y todo sigue en el navegador (modo local).
+// ---------------------------------------------------------------------------
+const SHARED_DB_URL = "api/estado";
+const SHARED_POLL_MS = 4000;
+const sharedDb = { enabled: false, version: 0, queue: Promise.resolve(), saving: 0, needsRender: false };
+
+function setSyncStatus(text, isError = false) {
+  const el = document.getElementById("sync-status");
+  if (!el) return;
+  el.textContent = text;
+  el.hidden = !text;
+  el.classList.toggle("sync-status-error", isError);
+}
+
+function isUserTyping() {
+  const el = document.activeElement;
+  return Boolean(el && el.closest && el.closest(".view") && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));
+}
+
+// Vuelve a dibujar la vista abierta con los datos nuevos. Si la persona está
+// escribiendo, espera para no borrarle lo que captura.
+function refreshActiveView() {
+  if (isUserTyping()) {
+    sharedDb.needsRender = true;
+    return;
+  }
+  sharedDb.needsRender = false;
+  const active = document.querySelector(".view.active");
+  if (!active) return;
+  if (active.id === "view-student") renderStudentPortal();
+  if (active.id === "view-admin") renderAdminPanel();
+}
+
+function applySharedRecord(record) {
+  if (!record || !Number.isInteger(record.version)) return false;
+  sharedDb.version = record.version;
+  if (!record.state) return false;
+  const migrated = migrateState(record.state);
+  if (!isValidState(migrated)) {
+    setSyncStatus("La base compartida tiene datos que no cumplen las reglas; se siguen usando los de este navegador.", true);
+    return false;
+  }
+  appState = normalizeState(migrated);
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(appState));
+  } catch (error) {
+    // La copia local es solo un respaldo; la base compartida ya tiene los datos.
+  }
+  refreshActiveView();
+  return true;
+}
+
+function pushSharedState() {
+  if (!sharedDb.enabled) return;
+  sharedDb.saving += 1;
+  sharedDb.queue = sharedDb.queue
+    .then(async () => {
+      const response = await fetch(SHARED_DB_URL, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ baseVersion: sharedDb.version, state: appState })
+      });
+      const data = await response.json();
+      if (response.ok) {
+        sharedDb.version = data.version;
+        setSyncStatus(`Base de datos compartida de prueba: conectada (versión ${data.version}).`);
+      } else if (response.status === 409) {
+        applySharedRecord(data);
+        showAppNotice(
+          "Otra persona guardó cambios al mismo tiempo. Se cargó la versión más reciente; revisa y repite tu último cambio si hace falta.",
+          true
+        );
+      } else {
+        setSyncStatus(`La base compartida no aceptó el cambio: ${data.error || response.status}.`, true);
+      }
+    })
+    .catch(() => {
+      setSyncStatus("Sin conexión con la base compartida: el último cambio quedó solo en este navegador.", true);
+    })
+    .finally(() => {
+      sharedDb.saving -= 1;
+    });
+}
+
+async function pollSharedState() {
+  if (!sharedDb.enabled || sharedDb.saving > 0) return;
+  try {
+    const response = await fetch(`${SHARED_DB_URL}?version=${sharedDb.version}`, { cache: "no-store" });
+    if (!response.ok) return;
+    const data = await response.json();
+    if (data.changed && sharedDb.saving === 0) applySharedRecord(data);
+    else if (sharedDb.needsRender) refreshActiveView();
+    setSyncStatus(`Base de datos compartida de prueba: conectada (versión ${sharedDb.version}).`);
+  } catch (error) {
+    setSyncStatus("Sin conexión con la base compartida. Se reintentará en unos segundos.", true);
+  }
+}
+
+async function initSharedDb() {
+  if (!/^https?:$/.test(location.protocol) || typeof fetch !== "function") {
+    setSyncStatus("Modo local: los datos se guardan solo en este navegador.");
+    return;
+  }
+  try {
+    const response = await fetch(SHARED_DB_URL, { cache: "no-store" });
+    const isJson = (response.headers.get("Content-Type") || "").includes("application/json");
+    if (!response.ok || !isJson) throw new Error("sin servidor");
+    const record = await response.json();
+    sharedDb.enabled = true;
+    if (record.state) {
+      applySharedRecord(record);
+    } else {
+      // Base nueva: se llena con los datos de este navegador.
+      sharedDb.version = record.version;
+      pushSharedState();
+    }
+    setSyncStatus(`Base de datos compartida de prueba: conectada (versión ${sharedDb.version}).`);
+    setInterval(pollSharedState, SHARED_POLL_MS);
+  } catch (error) {
+    setSyncStatus("Modo local: los datos se guardan solo en este navegador (sin servidor de base compartida).");
   }
 }
 
@@ -1398,7 +1532,7 @@ function renderAdminPanel() {
       <p style="margin:0 0 6px;"><strong>Solicitud → descargada por el alumno:</strong> ${escapeHtml(formatDays(processTime.toDelivered))}</p>
       <p class="muted" style="margin:0; font-size:0.8rem;">
         Antes (dato de Servicios Escolares): de 2 a 4 meses en primera vez y de 1 a 2 semanas en reposición.
-        Esta cifra solo refleja las solicitudes guardadas en este navegador.
+        ${sharedDb.enabled ? "Incluye todas las solicitudes de la base compartida de prueba." : "Esta cifra solo refleja las solicitudes guardadas en este navegador."}
       </p>
     </div>
   `;
@@ -1788,3 +1922,6 @@ function renderAdminPanel() {
     btn.addEventListener("click", () => handleAdminPaymentDecision(Number(btn.dataset.index), "Pago pendiente"));
   });
 }
+
+// Al abrir la página se busca la base de datos compartida de prueba.
+initSharedDb();

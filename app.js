@@ -30,6 +30,7 @@ const {
   getOverdueRequests,
   hasActiveRequest,
   canDownloadCredential,
+  getProcessTimeStats,
   isValidControlGeneration,
   getInvalidGenerationMessage,
   getAllowedSemestersForControl,
@@ -1296,6 +1297,24 @@ function renderAdminPanel() {
   const readyCount = appState.requests.filter((r) => r.status === "Lista para recoger").length;
   const deliveredCount = appState.requests.filter((r) => r.status === "Entregada").length;
 
+  // Métrica del trámite: se calcula con las fechas que el sistema registra.
+  const processTime = getProcessTimeStats(appState.requests);
+  const formatDays = (summary) =>
+    summary.count === 0
+      ? "Sin datos aún"
+      : `${summary.average} días en promedio (máx. ${summary.max}; ${summary.count} solicitud(es))`;
+  const processTimeHtml = `
+    <div class="card">
+      <h3 style="margin:0 0 6px;">Tiempo del trámite (medido por el sistema)</h3>
+      <p style="margin:0 0 4px;"><strong>Solicitud → lista para recoger:</strong> ${escapeHtml(formatDays(processTime.toReady))}</p>
+      <p style="margin:0 0 6px;"><strong>Solicitud → entregada:</strong> ${escapeHtml(formatDays(processTime.toDelivered))}</p>
+      <p class="muted" style="margin:0; font-size:0.8rem;">
+        Antes (dato de Servicios Escolares): de 2 a 4 meses en primera vez y de 1 a 2 semanas en reposición.
+        Esta cifra solo refleja las solicitudes guardadas en este navegador.
+      </p>
+    </div>
+  `;
+
   // Automatización: al abrir el panel se calculan las solicitudes atrasadas.
   const overdueRequests = getOverdueRequests(appState.requests);
   const overdueByFolio = new Map(overdueRequests.map((item) => [item.folio, item]));
@@ -1507,6 +1526,8 @@ function renderAdminPanel() {
         <h3 style="margin:6px 0 0; font-size:1.6rem; color:var(--success-text);">${deliveredCount}</h3>
       </div>
     </div>
+
+    ${processTimeHtml}
 
     <div class="card">
       <div class="toolbar-filters" style="margin-bottom:14px;">

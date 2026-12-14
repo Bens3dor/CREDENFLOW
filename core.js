@@ -530,6 +530,47 @@
       .sort((a, b) => b.days - a.days);
   }
 
+  // Métrica «tiempo del trámite»: días desde que se crea la solicitud hasta
+  // que queda lista y hasta que se entrega. Sirve para medir el «después» y
+  // compararlo con el «antes» (2 a 4 meses que reportó Servicios Escolares).
+  function daysFromTo(fromText, toText) {
+    const from = parseLocalDate(fromText);
+    const to = parseLocalDate(toText);
+    if (!from || !to) return null;
+    return Math.max(0, Math.round((to - from) / 86400000));
+  }
+
+  function getReadyDate(request) {
+    const history = request && Array.isArray(request.history) ? request.history : [];
+    const entry = history.find((item) => item && item.status === "Lista para recoger");
+    return entry ? entry.date : null;
+  }
+
+  function summarizeDays(values) {
+    if (values.length === 0) return { count: 0, average: null, max: null };
+    const total = values.reduce((sum, value) => sum + value, 0);
+    return {
+      count: values.length,
+      average: Math.round((total / values.length) * 10) / 10,
+      max: Math.max(...values)
+    };
+  }
+
+  function getProcessTimeStats(requests) {
+    const toReady = [];
+    const toDelivered = [];
+    (Array.isArray(requests) ? requests : []).forEach((request) => {
+      if (!request) return;
+      const readyDays = daysFromTo(request.createdAt, getReadyDate(request));
+      if (readyDays !== null) toReady.push(readyDays);
+      if (request.status === "Entregada") {
+        const deliveredDays = daysFromTo(request.createdAt, request.deliveredAt);
+        if (deliveredDays !== null) toDelivered.push(deliveredDays);
+      }
+    });
+    return { toReady: summarizeDays(toReady), toDelivered: summarizeDays(toDelivered) };
+  }
+
   // RN-03: un alumno no puede abrir otra solicitud mientras tenga una activa.
   const ACTIVE_REQUEST_STATUSES = Object.freeze(["En revisión", "En impresión", "Lista para recoger"]);
 
@@ -673,6 +714,7 @@
     getAutomaticNextStatus,
     daysBetween,
     getOverdueRequests,
+    getProcessTimeStats,
     ACTIVE_REQUEST_STATUSES,
     hasActiveRequest,
     canDownloadCredential,

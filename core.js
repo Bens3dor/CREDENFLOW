@@ -571,6 +571,36 @@
     return { toReady: summarizeDays(toReady), toDelivered: summarizeDays(toDelivered) };
   }
 
+  // Lote de impresión: junta todas las solicitudes «En impresión» que ya pueden
+  // pasar a «Lista para recoger», para imprimirlas en una sola hoja y
+  // marcarlas listas de una vez (antes se hacía una por una).
+  function getPrintBatch(requests) {
+    return (Array.isArray(requests) ? requests : []).filter(
+      (request) =>
+        request &&
+        request.status === "En impresión" &&
+        validateStatusTransition(request, "Lista para recoger").ok
+    );
+  }
+
+  // Aplica el mismo cambio de estado a varias solicitudes. Cada una se valida
+  // con el flujo de estados; las que no cumplen se reportan y no se tocan.
+  function applyBatchStatus(requests, folios, nextStatus, notice, today = new Date()) {
+    const wanted = new Set(Array.isArray(folios) ? folios : []);
+    const result = { changed: [], skipped: [] };
+    (Array.isArray(requests) ? requests : []).forEach((request) => {
+      if (!request || !wanted.has(request.folio)) return;
+      const check = validateStatusTransition(request, nextStatus);
+      if (!check.ok || request.status === nextStatus) {
+        result.skipped.push({ folio: request.folio, message: check.ok ? "Ya estaba en ese estado." : check.message });
+        return;
+      }
+      applyStatusChange(request, nextStatus, notice, today);
+      result.changed.push(request.folio);
+    });
+    return result;
+  }
+
   // RN-03: un alumno no puede abrir otra solicitud mientras tenga una activa.
   const ACTIVE_REQUEST_STATUSES = Object.freeze(["En revisión", "En impresión", "Lista para recoger"]);
 
@@ -715,6 +745,8 @@
     daysBetween,
     getOverdueRequests,
     getProcessTimeStats,
+    getPrintBatch,
+    applyBatchStatus,
     ACTIVE_REQUEST_STATUSES,
     hasActiveRequest,
     canDownloadCredential,

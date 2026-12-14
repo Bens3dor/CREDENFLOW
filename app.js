@@ -31,6 +31,8 @@ const {
   hasActiveRequest,
   canDownloadCredential,
   getProcessTimeStats,
+  getPrintBatch,
+  applyBatchStatus,
   isValidControlGeneration,
   getInvalidGenerationMessage,
   getAllowedSemestersForControl,
@@ -1297,6 +1299,26 @@ function renderAdminPanel() {
   const readyCount = appState.requests.filter((r) => r.status === "Lista para recoger").length;
   const deliveredCount = appState.requests.filter((r) => r.status === "Entregada").length;
 
+  // Lote de impresión: todas las credenciales «En impresión» en una sola hoja.
+  const printBatch = getPrintBatch(appState.requests);
+  const printBatchHtml = `
+    <div class="card">
+      <h3 style="margin:0 0 6px;">Lote de impresión · ${printBatch.length} credencial(es) en impresión</h3>
+      <p class="muted" style="margin:0 0 10px; font-size:0.85rem;">
+        Genera una hoja con todas las credenciales del lote para imprimirlas juntas y, al terminar,
+        márcalas como «Lista para recoger» de una vez. Cada alumno recibe su aviso.
+      </p>
+      <div style="display:flex; gap:8px; flex-wrap:wrap;">
+        <button type="button" class="btn btn-primary" id="btn-print-batch"${printBatch.length ? "" : " disabled"}>
+          Imprimir lote
+        </button>
+        <button type="button" class="btn btn-accent" id="btn-batch-ready"${printBatch.length ? "" : " disabled"}>
+          Marcar lote como «Lista para recoger»
+        </button>
+      </div>
+    </div>
+  `;
+
   // Métrica del trámite: se calcula con las fechas que el sistema registra.
   const processTime = getProcessTimeStats(appState.requests);
   const formatDays = (summary) =>
@@ -1529,6 +1551,8 @@ function renderAdminPanel() {
 
     ${processTimeHtml}
 
+    ${printBatchHtml}
+
     <div class="card">
       <div class="toolbar-filters" style="margin-bottom:14px;">
         <input
@@ -1685,6 +1709,83 @@ function renderAdminPanel() {
       }
     });
   });
+
+  const printBatchButton = document.getElementById("btn-print-batch");
+  if (printBatchButton) {
+    printBatchButton.addEventListener("click", () => {
+      const batch = getPrintBatch(appState.requests);
+      if (batch.length === 0) return;
+      // La ventana se abre durante el clic para que el navegador no la bloquee.
+      const printWindow = window.open("", "_blank");
+      if (!printWindow) {
+        showAppNotice("El navegador bloqueó la ventana de impresión. Permite ventanas emergentes para este sitio.", true);
+        return;
+      }
+      printWindow.document.write("<p style='font-family:sans-serif'>Preparando el lote de impresión…</p>");
+      const images = [];
+      const drawNext = (position) => {
+        if (position >= batch.length) {
+          const cards = images
+            .map(
+              (item) =>
+                `<figure><img src="${escapeHtml(item.url)}" alt="Credencial ${escapeHtml(item.folio)}" /><figcaption>${escapeHtml(item.folio)}</figcaption></figure>`
+            )
+            .join("");
+          printWindow.document.open();
+          printWindow.document.write(`<!DOCTYPE html><html lang="es"><head><meta charset="utf-8" />
+            <title>Lote de impresión CredenFlow · ${escapeHtml(getLocalDate())}</title>
+            <style>
+              body { font-family: 'Segoe UI', sans-serif; margin: 12mm; }
+              h1 { font-size: 14pt; margin: 0 0 8mm; }
+              .grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6mm; }
+              figure { margin: 0; break-inside: avoid; text-align: center; }
+              img { width: 100%; border: 1px solid #94a3b8; }
+              figcaption { font-size: 9pt; color: #475569; }
+            </style></head><body>
+            <h1>Lote de impresión · ${images.length} credencial(es) · ${escapeHtml(getLocalDate())}</h1>
+            <div class="grid">${cards}</div>
+            <script>window.onload = function () { window.print(); };<\/script>
+            </body></html>`);
+          printWindow.document.close();
+          return;
+        }
+        const request = batch[position];
+        const student = appState.students.find((s) => s.control === request.studentControl);
+        if (!student) {
+          drawNext(position + 1);
+          return;
+        }
+        generateCredentialPng(student, request, (url) => {
+          images.push({ folio: request.folio, url });
+          drawNext(position + 1);
+        });
+      };
+      drawNext(0);
+    });
+  }
+
+  const batchReadyButton = document.getElementById("btn-batch-ready");
+  if (batchReadyButton) {
+    batchReadyButton.addEventListener("click", () => {
+      const folios = getPrintBatch(appState.requests).map((request) => request.folio);
+      if (folios.length === 0) return;
+      if (!confirm(`¿Marcar ${folios.length} credencial(es) como «Lista para recoger»?`)) return;
+      const result = applyBatchStatus(
+        appState.requests,
+        folios,
+        "Lista para recoger",
+        "Tu credencial está lista. Acude con tu folio a Servicios Escolares para recogerla."
+      );
+      result.changed.forEach((folio) => delete adminRowDrafts[folio]);
+      const saved = saveState(appState, true);
+      if (!saved) return;
+      renderAdminPanel();
+      showAppNotice(
+        `Lote actualizado: ${result.changed.length} credencial(es) lista(s) para recoger` +
+          (result.skipped.length ? `; ${result.skipped.length} no cambiaron.` : ".")
+      );
+    });
+  }
 
   container.querySelectorAll(".btn-confirm-payment").forEach((btn) => {
     btn.addEventListener("click", () => handleAdminPaymentDecision(Number(btn.dataset.index), "Pagado"));
